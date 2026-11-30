@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -17,7 +18,35 @@ import (
 // nobody should touch. Everything a test creates is named with this prefix, and
 // the sweepers below delete only names that start with it, so a sweep can never
 // reach anything else in the account.
-const testAccPrefix = "tfacc-"
+//
+// LARAVEL_CLOUD_TEST_NAME_PREFIX replaces the default "tfacc-", so two runners
+// sharing an organization, such as CI and someone running the tests locally,
+// each sweep only their own resources. A prefix has exactly one dash, at the
+// end, so no prefix can start with another: "tfacc-ci-" is refused, since a
+// sweep for "tfacc-" would match it. CI uses "tfci-".
+var testAccPrefix = mustTestAccPrefix(os.Getenv("LARAVEL_CLOUD_TEST_NAME_PREFIX"))
+
+// Names, database usernames (dashes become underscores) and secret keys
+// (uppercased) all have to accept the prefix.
+var testAccPrefixPattern = regexp.MustCompile(`^[a-z][a-z0-9]*-$`)
+
+func parseTestAccPrefix(prefix string) (string, error) {
+	if prefix == "" {
+		return "tfacc-", nil
+	}
+	if !testAccPrefixPattern.MatchString(prefix) {
+		return "", fmt.Errorf("LARAVEL_CLOUD_TEST_NAME_PREFIX %q must be lowercase letters and digits followed by one dash, such as \"tfci-\"", prefix)
+	}
+	return prefix, nil
+}
+
+func mustTestAccPrefix(prefix string) string {
+	p, err := parseTestAccPrefix(prefix)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return p
+}
 
 // testAccName returns a unique name for a test resource. Names use only
 // lowercase letters, digits and dashes, which every resource type accepts.

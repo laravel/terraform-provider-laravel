@@ -2,10 +2,8 @@ name: Sweep
 
 # Every acceptance run sweeps up after itself as its last step. This
 # workflow is for the rare case where that step never ran, such as a runner
-# that died mid-run: it deletes whatever still carries the tfacc- prefix in
-# the test organization (see TESTING.md). It is started by hand, so nothing
-# automatic can displace a queued acceptance run from the shared
-# concurrency group.
+# that died mid-run: it deletes whatever still carries CI's tfci- prefix in
+# the test organization (see TESTING.md).
 on:
   workflow_dispatch:
 
@@ -23,13 +21,19 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: acceptance
     # The acceptance job's group, so a sweep never deletes resources a running
-    # test still needs.
+    # test still needs. queue: max keeps a pending sweep and pending
+    # acceptance runs all waiting their turn, instead of one replacing
+    # another.
     concurrency:
       group: acceptance-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     env:
       LARAVEL_CLOUD_API_TOKEN: ${{ secrets.LARAVEL_CLOUD_API_TOKEN }}
       LARAVEL_CLOUD_BASE_URL: ${{ secrets.LARAVEL_CLOUD_BASE_URL }}
+      # The acceptance job's prefix: this sweeps CI's resources only, never
+      # those of someone running the tests locally with the default prefix.
+      LARAVEL_CLOUD_TEST_NAME_PREFIX: tfci-
     steps:
       - name: Check the API token is set
         run: |
@@ -45,5 +49,7 @@ jobs:
           go-version-file: "go.mod"
           cache: true
 
+      # -sweep-allow-failures runs every sweeper even when one fails, and the
+      # job still fails if any of them did.
       - name: Run the sweepers
-        run: go test ./internal/provider/ -v -sweep=all -timeout 30m
+        run: go test ./internal/provider/ -v -sweep=all -sweep-allow-failures -timeout 30m

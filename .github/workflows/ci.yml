@@ -184,14 +184,20 @@ jobs:
     # cancel-in-progress is deliberately false: cancelling mid-apply would
     # orphan real infrastructure rather than destroying it. The manual Sweep
     # workflow uses the same group, so it never deletes resources a running
-    # test still needs.
+    # test still needs. queue: max keeps every pending run waiting its turn;
+    # by default a newer pending run replaces the older one.
     concurrency:
       group: acceptance-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     env:
       TF_ACC: "1"
       LARAVEL_CLOUD_API_TOKEN: ${{ secrets.LARAVEL_CLOUD_API_TOKEN }}
       LARAVEL_CLOUD_BASE_URL: ${{ secrets.LARAVEL_CLOUD_BASE_URL }}
+      # CI names its resources tfci-, not the local default tfacc-, so a CI
+      # sweep and a local sweep against the same organization never delete
+      # each other's resources. The Sweep workflow uses the same prefix.
+      LARAVEL_CLOUD_TEST_NAME_PREFIX: tfci-
       # Optional fixtures (see TESTING.md). A test whose fixture is unset
       # skips and says why.
       LARAVEL_CLOUD_TEST_REPOSITORY: ${{ vars.LARAVEL_CLOUD_TEST_REPOSITORY }}
@@ -228,11 +234,13 @@ jobs:
       - name: Run acceptance tests
         run: go test ./internal/provider/ -run '^TestAcc' -v -count=1 -timeout 55m
 
-      # A failed, timed-out or cancelled test can leave tfacc- resources
+      # A failed, timed-out or cancelled test can leave tfci- resources
       # behind, so every run cleans up after itself. It runs inside the
       # acceptance concurrency group, so it never touches another run's
-      # resources.
+      # resources. -sweep-allow-failures runs every sweeper even when one
+      # fails (a cluster still provisioning refuses deletion, for example),
+      # and the step still fails if any of them did.
       - name: Sweep leftover test resources
         if: always() && env.LARAVEL_CLOUD_API_TOKEN != ''
         timeout-minutes: 15
-        run: go test ./internal/provider/ -v -sweep=all -timeout 15m
+        run: go test ./internal/provider/ -v -sweep=all -sweep-allow-failures -timeout 15m
