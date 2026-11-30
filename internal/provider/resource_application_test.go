@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -115,10 +116,24 @@ resource "laravel_cloud_environment" "test" {
 // TestAccApplicationResource_appEnvFields covers the application and
 // environment fields: a static site created with serving and
 // build_command, the read-only details, slack_channel turned off by removing
-// it, a different default environment, and post_deploy_command, which the
-// test organization does not have and Laravel Cloud silently ignores.
+// it, a different default environment, and post_deploy_command. Organizations
+// have post-deploy commands now, so it must apply; an organization without
+// them, where the API silently ignores it, is covered by the plan test
+// against the fake API.
+//
+// Laravel Cloud refuses a Slack channel unless the organization has Slack
+// connected and the channel exists there, so slack_channel is set only when
+// LARAVEL_CLOUD_TEST_SLACK_CHANNEL names one. Without it the rest still runs.
 func TestAccApplicationResource_appEnvFields(t *testing.T) {
 	rName := testAccName()
+	slackExtra := ""
+	slackCheck := resource.TestCheckNoResourceAttr("laravel_cloud_application.test", "slack_channel")
+	if channel := os.Getenv("LARAVEL_CLOUD_TEST_SLACK_CHANNEL"); channel != "" {
+		slackExtra = fmt.Sprintf("slack_channel = %q", channel)
+		slackCheck = resource.TestCheckResourceAttr("laravel_cloud_application.test", "slack_channel", channel)
+	} else {
+		t.Log("LARAVEL_CLOUD_TEST_SLACK_CHANNEL is not set, so slack_channel is not covered")
+	}
 	// Set from the first step: the environment depends on the application, so
 	// the configuration cannot reference it in default_environment_id.
 	var stagingID string
@@ -158,9 +173,9 @@ resource "laravel_cloud_environment" "staging" {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: cfg(`slack_channel = "general"`, ""),
+				Config: cfg(slackExtra, ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr(app, "slack_channel", "general"),
+					slackCheck,
 					resource.TestCheckResourceAttrSet(app, "default_environment_id"),
 					resource.TestCheckResourceAttr(app, "framework", "laravel"),
 					resource.TestCheckResourceAttr(app, "language", "php"),
@@ -193,8 +208,8 @@ resource "laravel_cloud_environment" "staging" {
 			},
 			{
 				Config:          cfg(`default_environment_id = var.staging_id`, `post_deploy_command = "php artisan about"`),
-				ExpectError:     regexp.MustCompile(`Laravel Cloud did not apply post_deploy_command`),
 				ConfigVariables: staging,
+				Check:           resource.TestCheckResourceAttr(env, "post_deploy_command", "php artisan about"),
 			},
 		},
 	})

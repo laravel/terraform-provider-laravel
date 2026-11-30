@@ -48,6 +48,16 @@ unless its variable is set:
 | `LARAVEL_CLOUD_TEST_MAIN_BRANCH_REPOSITORY` | A repository whose default branch is `main` |
 | `LARAVEL_CLOUD_TEST_UNUSED_REPOSITORY` | A repository with default branch `main` that no other application in the organization uses |
 | `LARAVEL_CLOUD_TEST_DOMAIN_ZONE` | A real domain zone, such as `example.dev`; the test adds an unverified domain under it |
+| `LARAVEL_CLOUD_TEST_AUTO_SCALING` | Any value, when the organization's plan includes automatic instance scaling |
+
+`LARAVEL_CLOUD_TEST_SLACK_CHANNEL` names a channel in the Slack workspace
+connected to the organization. Without it, the application test leaves
+`slack_channel` out instead of skipping.
+
+Some tests skip on their own when the organization lacks what they need, and
+say why: the edge network rule test needs a dedicated edge network, and the
+internal networking test needs a dedicated cluster. Listing edge networks at
+all needs an organization that can use dedicated edge networks.
 
 The database cluster acceptance test is commented out. Provisioning a
 cluster routinely takes twenty minutes or more, and neither the databases
@@ -86,8 +96,21 @@ go test ./internal/provider -v -sweep=all
 
 They delete applications (and with them their environments), WebSocket
 servers, caches, buckets (keys first), database users (in any cluster, by
-username prefix `tfacc_`), database clusters (databases first) and
-secrets.
+username prefix `tfacc_`), database clusters (databases first), secrets
+and edge network rules.
+
+### In CI
+
+The Acceptance Tests job in the CI workflow runs on every push to `main` and
+when the workflow is run by hand (Actions, CI, "Run workflow"), which is how a
+branch gets an acceptance run before it merges. Pull requests skip it, since
+every run creates billable resources.
+
+It reads `LARAVEL_CLOUD_API_TOKEN` from the `acceptance` GitHub environment
+and fails straight away if the secret is missing, instead of letting every
+test skip. The fixture variables above can be set as variables of the same
+environment. The Sweep workflow runs the sweepers there once a day, and can
+also be run by hand after a cancelled acceptance run.
 
 ## Plan-check tests (fake API)
 

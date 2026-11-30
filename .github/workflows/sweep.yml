@@ -1,0 +1,48 @@
+name: Sweep
+
+# Acceptance tests name everything they create with the tfacc- prefix and
+# destroy it when they finish, but a cancelled or crashed run leaves its
+# resources behind in the test organization, where they keep costing money.
+# The sweepers delete whatever still carries the prefix (see TESTING.md).
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    name: Sweep Test Resources
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: acceptance
+    # The acceptance job's group, so a sweep never deletes resources a running
+    # test still needs. A pending run in the group is replaced by a newer one,
+    # so a sweep queued behind an acceptance run can displace another pending
+    # acceptance run; at one sweep a day that is rare, and the next push runs
+    # the tests again.
+    concurrency:
+      group: acceptance-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      LARAVEL_CLOUD_API_TOKEN: ${{ secrets.LARAVEL_CLOUD_API_TOKEN }}
+      LARAVEL_CLOUD_BASE_URL: ${{ secrets.LARAVEL_CLOUD_BASE_URL }}
+    steps:
+      - name: Check the API token is set
+        run: |
+          if [ -z "$LARAVEL_CLOUD_API_TOKEN" ]; then
+            echo "::error::LARAVEL_CLOUD_API_TOKEN is not set in the acceptance environment, so nothing can be swept."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: "go.mod"
+          cache: true
+
+      - name: Run the sweepers
+        run: go test ./internal/provider/ -v -sweep=all -timeout 30m
