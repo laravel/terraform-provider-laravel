@@ -48,6 +48,16 @@ unless its variable is set:
 | `LARAVEL_CLOUD_TEST_MAIN_BRANCH_REPOSITORY` | A repository whose default branch is `main` |
 | `LARAVEL_CLOUD_TEST_UNUSED_REPOSITORY` | A repository with default branch `main` that no other application in the organization uses |
 | `LARAVEL_CLOUD_TEST_DOMAIN_ZONE` | A real domain zone, such as `example.dev`; the test adds an unverified domain under it |
+| `LARAVEL_CLOUD_TEST_AUTO_SCALING` | Any value, when the organization's plan includes automatic instance scaling |
+
+`LARAVEL_CLOUD_TEST_SLACK_CHANNEL` names a channel in the Slack workspace
+connected to the organization. Without it, the application test leaves
+`slack_channel` out instead of skipping.
+
+Some tests skip on their own when the organization lacks what they need, and
+say why: the edge network rule test needs a dedicated edge network, and the
+internal networking test needs a dedicated cluster. Listing edge networks at
+all needs an organization that can use dedicated edge networks.
 
 The database cluster acceptance test is commented out. Provisioning a
 cluster routinely takes twenty minutes or more, and neither the databases
@@ -76,18 +86,44 @@ TF_LOG=DEBUG make testacc
 
 ### Cleaning up (sweepers)
 
-Every acceptance test names its resources with the `tfacc-` prefix (use
-`testAccName()`). The sweepers delete only resources with that prefix, so they
-are safe to run against an organization that also holds real resources:
+Every acceptance test names its resources with a prefix, `tfacc-` by default
+(use `testAccName()`). The sweepers delete only resources with that prefix, so
+they are safe to run against an organization that also holds real resources:
 
 ```sh
-go test ./internal/provider -v -sweep=all
+go test ./internal/provider -v -sweep=all -sweep-allow-failures
 ```
+
+`-sweep-allow-failures` keeps going when one sweeper fails, such as on a
+database cluster that is still provisioning, and the command still fails at
+the end.
 
 They delete applications (and with them their environments), WebSocket
 servers, caches, buckets (keys first), database users (in any cluster, by
-username prefix `tfacc_`), database clusters (databases first) and
-secrets.
+the prefix with underscores, `tfacc_`), database clusters (databases first),
+secrets and edge network rules.
+
+`LARAVEL_CLOUD_TEST_NAME_PREFIX` replaces the prefix, for both the tests and
+the sweepers. Use it when more than one runner shares an organization, so
+each sweep deletes only its own runner's resources. It must be lowercase
+letters and digits followed by one dash, so no prefix can start with another
+(`tfacc-ci-` is refused, since a `tfacc-` sweep would delete its resources).
+CI uses `tfci-`.
+
+### In CI
+
+The Acceptance Tests job in the CI workflow runs on every push to `main`, and
+when the CI workflow is run by hand on `main`. Pull requests skip it, since
+every run creates billable resources, so run the acceptance tests a change
+touches locally before opening one.
+
+It reads `LARAVEL_CLOUD_API_TOKEN` from the `acceptance` GitHub environment,
+which only `main` can use, and fails straight away if the secret is missing,
+instead of letting every test skip. The fixture variables above can be set as
+variables of the same environment. CI names its resources `tfci-`, so it
+never sweeps resources from a local run against the same organization. Every
+run ends by running the sweepers. The Sweep workflow runs them by hand, for a
+run that never got that far.
 
 ## Plan-check tests (fake API)
 
@@ -134,6 +170,6 @@ Tests use `terraform-plugin-testing` and follow the usual Terraform provider pat
 
 1. Use `testAccPreCheck(t)` in every test's `PreCheck` to check the API token
 2. Use `testAccProtoV6ProviderFactories` as the provider factory
-3. Name resources with `testAccName()`, which adds the `tfacc-` prefix the sweepers rely on
+3. Name resources with `testAccName()`, which adds the test prefix the sweepers rely on
 4. Include both create and import test steps
 5. Test updates in a separate test function with multiple steps

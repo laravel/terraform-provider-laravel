@@ -273,7 +273,12 @@ resource "laravel_cloud_instance" "second" {
 // used to plan as null, so every create failed with "inconsistent result
 // after apply". Thresholds were never sent on update and could not be
 // cleared, and the API clears them itself when scaling stops.
+//
+// Only some plans include automatic scaling; on others the API refuses
+// scaling_type "auto" with a 422. The test runs only when
+// LARAVEL_CLOUD_TEST_AUTO_SCALING says the organization has it.
 func TestAccInstance_autoScaling(t *testing.T) {
+	testAccFixture(t, "LARAVEL_CLOUD_TEST_AUTO_SCALING")
 	name := testAccName()
 	const addr = "laravel_cloud_instance.worker"
 

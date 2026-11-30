@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Runs everything again by hand. The acceptance tests run only when the
+  # dispatched ref is main (see the acceptance job).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -166,21 +169,55 @@ jobs:
   acceptance:
     name: Acceptance Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     needs: [build, test, vet]
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # Every run creates and destroys billable resources, so it runs on pushes
+    # to main and on manual runs of main, never on pull requests. The token
+    # only ever meets code that is already on main: the acceptance
+    # environment allows deployments from main only, so a run dispatched on
+    # another branch, or a workflow edited on one, cannot read it either.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # The token and the fixture settings live in this GitHub environment.
+    environment: acceptance
     # Acceptance tests create real resources in one shared Cloud account, so
     # overlapping runs collide on names and quota. Queue them instead.
     # cancel-in-progress is deliberately false: cancelling mid-apply would
-    # orphan real infrastructure rather than destroying it.
+    # orphan real infrastructure rather than destroying it. The manual Sweep
+    # workflow uses the same group, so it never deletes resources a running
+    # test still needs. queue: max keeps every pending run waiting its turn;
+    # by default a newer pending run replaces the older one.
     concurrency:
       group: acceptance-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     env:
       TF_ACC: "1"
       LARAVEL_CLOUD_API_TOKEN: ${{ secrets.LARAVEL_CLOUD_API_TOKEN }}
       LARAVEL_CLOUD_BASE_URL: ${{ secrets.LARAVEL_CLOUD_BASE_URL }}
+      # CI names its resources tfci-, not the local default tfacc-, so a CI
+      # sweep and a local sweep against the same organization never delete
+      # each other's resources. The Sweep workflow uses the same prefix.
+      LARAVEL_CLOUD_TEST_NAME_PREFIX: tfci-
+      # Optional fixtures (see TESTING.md). A test whose fixture is unset
+      # skips and says why.
+      LARAVEL_CLOUD_TEST_REPOSITORY: ${{ vars.LARAVEL_CLOUD_TEST_REPOSITORY }}
+      LARAVEL_CLOUD_TEST_BRANCH: ${{ vars.LARAVEL_CLOUD_TEST_BRANCH }}
+      LARAVEL_CLOUD_TEST_MONOREPO_REPOSITORY: ${{ vars.LARAVEL_CLOUD_TEST_MONOREPO_REPOSITORY }}
+      LARAVEL_CLOUD_TEST_MAIN_BRANCH_REPOSITORY: ${{ vars.LARAVEL_CLOUD_TEST_MAIN_BRANCH_REPOSITORY }}
+      LARAVEL_CLOUD_TEST_UNUSED_REPOSITORY: ${{ vars.LARAVEL_CLOUD_TEST_UNUSED_REPOSITORY }}
+      LARAVEL_CLOUD_TEST_DOMAIN_ZONE: ${{ vars.LARAVEL_CLOUD_TEST_DOMAIN_ZONE }}
+      LARAVEL_CLOUD_TEST_AUTO_SCALING: ${{ vars.LARAVEL_CLOUD_TEST_AUTO_SCALING }}
+      LARAVEL_CLOUD_TEST_SLACK_CHANNEL: ${{ vars.LARAVEL_CLOUD_TEST_SLACK_CHANNEL }}
     steps:
+      # Without a token every acceptance test skips, and the job used to pass
+      # while testing nothing. A missing or emptied secret is a failure.
+      - name: Check the API token is set
+        run: |
+          if [ -z "$LARAVEL_CLOUD_API_TOKEN" ]; then
+            echo "::error::LARAVEL_CLOUD_API_TOKEN is not set in the acceptance environment, so no acceptance test would run."
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
@@ -192,5 +229,18 @@ jobs:
         with:
           terraform_wrapper: false
 
+      # Unit and plan-check tests run in their own jobs above. The go test
+      # timeout leaves the job time to sweep afterwards.
       - name: Run acceptance tests
-        run: go test ./... -v -count=1 -parallel=4 -timeout 60m
+        run: go test ./internal/provider/ -run '^TestAcc' -v -count=1 -timeout 55m
+
+      # A failed, timed-out or cancelled test can leave tfci- resources
+      # behind, so every run cleans up after itself. It runs inside the
+      # acceptance concurrency group, so it never touches another run's
+      # resources. -sweep-allow-failures runs every sweeper even when one
+      # fails (a cluster still provisioning refuses deletion, for example),
+      # and the step still fails if any of them did.
+      - name: Sweep leftover test resources
+        if: always() && env.LARAVEL_CLOUD_API_TOKEN != ''
+        timeout-minutes: 15
+        run: go test ./internal/provider/ -v -sweep=all -sweep-allow-failures -timeout 15m

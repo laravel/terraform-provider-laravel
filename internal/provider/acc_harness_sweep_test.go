@@ -28,3 +28,26 @@ func TestWithoutSharedIDs(t *testing.T) {
 		t.Errorf("clusters left to sweep = %v, want %v", names, want)
 	}
 }
+
+// TestParseTestAccPrefix: the prefix decides what a sweep deletes, so one
+// that a resource type would reject or rewrite is refused up front.
+func TestParseTestAccPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+		ok       bool
+	}{
+		{"", "tfacc-", true},
+		{"tfci-", "tfci-", true},
+		{"tf2-", "tf2-", true},
+		{"tfci", "", false},
+		{"TFCI-", "", false},
+		{"tf_ci-", "", false},
+		{"tf-ci-", "", false},
+		{"2tf-", "", false},
+	} {
+		got, err := parseTestAccPrefix(tc.in)
+		if (err == nil) != tc.ok || got != tc.want {
+			t.Errorf("parseTestAccPrefix(%q) = %q, %v; want %q, ok %v", tc.in, got, err, tc.want, tc.ok)
+		}
+	}
+}
