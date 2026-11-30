@@ -101,16 +101,16 @@ and edge network rules.
 
 ### In CI
 
-The Acceptance Tests job in the CI workflow runs on every push to `main` and
-when the workflow is run by hand (Actions, CI, "Run workflow"), which is how a
-branch gets an acceptance run before it merges. Pull requests skip it, since
-every run creates billable resources.
+The Acceptance Tests job in the CI workflow runs on every push to `main`, and
+when the CI workflow is run by hand on `main`. Pull requests skip it, since
+every run creates billable resources, so run the acceptance tests a change
+touches locally before opening one.
 
-It reads `LARAVEL_CLOUD_API_TOKEN` from the `acceptance` GitHub environment
-and fails straight away if the secret is missing, instead of letting every
-test skip. The fixture variables above can be set as variables of the same
-environment. The Sweep workflow runs the sweepers there once a day, and can
-also be run by hand after a cancelled acceptance run.
+It reads `LARAVEL_CLOUD_API_TOKEN` from the `acceptance` GitHub environment,
+which only `main` can use, and fails straight away if the secret is missing,
+instead of letting every test skip. The fixture variables above can be set as
+variables of the same environment. Every run ends by running the sweepers.
+The Sweep workflow runs them by hand, for a run that never got that far.
 
 ## Plan-check tests (fake API)
 

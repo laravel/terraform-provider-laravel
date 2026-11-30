@@ -1,12 +1,12 @@
 name: Sweep
 
-# Acceptance tests name everything they create with the tfacc- prefix and
-# destroy it when they finish, but a cancelled or crashed run leaves its
-# resources behind in the test organization, where they keep costing money.
-# The sweepers delete whatever still carries the prefix (see TESTING.md).
+# Every acceptance run sweeps up after itself as its last step. This
+# workflow is for the rare case where that step never ran, such as a runner
+# that died mid-run: it deletes whatever still carries the tfacc- prefix in
+# the test organization (see TESTING.md). It is started by hand, so nothing
+# automatic can displace a queued acceptance run from the shared
+# concurrency group.
 on:
-  schedule:
-    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,12 +17,13 @@ jobs:
     name: Sweep Test Resources
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Like the acceptance tests, only code that is already on main runs with
+    # the token. The acceptance environment allows deployments from main
+    # only, too.
+    if: github.ref == 'refs/heads/main'
     environment: acceptance
     # The acceptance job's group, so a sweep never deletes resources a running
-    # test still needs. A pending run in the group is replaced by a newer one,
-    # so a sweep queued behind an acceptance run can displace another pending
-    # acceptance run; at one sweep a day that is rare, and the next push runs
-    # the tests again.
+    # test still needs.
     concurrency:
       group: acceptance-${{ github.repository }}
       cancel-in-progress: false

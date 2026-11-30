@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Runs everything on any branch, including the acceptance tests, which pull
-  # requests skip.
+  # Runs everything again by hand. The acceptance tests run only when the
+  # dispatched ref is main (see the acceptance job).
   workflow_dispatch:
 
 permissions:
@@ -169,18 +169,20 @@ jobs:
   acceptance:
     name: Acceptance Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     needs: [build, test, vet]
-    # Every run creates and destroys billable resources, so it runs on main
-    # and on request (workflow_dispatch), not on every pull request push.
-    # Pull requests from forks never get the token either way.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # Every run creates and destroys billable resources, so it runs on pushes
+    # to main and on manual runs of main, never on pull requests. The token
+    # only ever meets code that is already on main: the acceptance
+    # environment allows deployments from main only, so a run dispatched on
+    # another branch, or a workflow edited on one, cannot read it either.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     # The token and the fixture settings live in this GitHub environment.
     environment: acceptance
     # Acceptance tests create real resources in one shared Cloud account, so
     # overlapping runs collide on names and quota. Queue them instead.
     # cancel-in-progress is deliberately false: cancelling mid-apply would
-    # orphan real infrastructure rather than destroying it. The sweep
+    # orphan real infrastructure rather than destroying it. The manual Sweep
     # workflow uses the same group, so it never deletes resources a running
     # test still needs.
     concurrency:
@@ -221,6 +223,16 @@ jobs:
         with:
           terraform_wrapper: false
 
-      # Unit and plan-check tests run in their own jobs above.
+      # Unit and plan-check tests run in their own jobs above. The go test
+      # timeout leaves the job time to sweep afterwards.
       - name: Run acceptance tests
-        run: go test ./internal/provider/ -run '^TestAcc' -v -count=1 -timeout 60m
+        run: go test ./internal/provider/ -run '^TestAcc' -v -count=1 -timeout 55m
+
+      # A failed, timed-out or cancelled test can leave tfacc- resources
+      # behind, so every run cleans up after itself. It runs inside the
+      # acceptance concurrency group, so it never touches another run's
+      # resources.
+      - name: Sweep leftover test resources
+        if: always() && env.LARAVEL_CLOUD_API_TOKEN != ''
+        timeout-minutes: 15
+        run: go test ./internal/provider/ -v -sweep=all -timeout 15m
