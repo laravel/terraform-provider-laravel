@@ -21,7 +21,7 @@ func TestAccDatabase_createWithCluster(t *testing.T) {
 	name := testAccName()
 	var clusterID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy: func(*terraform.State) error {

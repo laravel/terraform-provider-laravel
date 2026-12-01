@@ -19,7 +19,7 @@ import (
 func TestAccEnvironmentResource_basic(t *testing.T) {
 	appName := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -62,7 +62,7 @@ func TestAccEnvironmentResource_adoptDefault(t *testing.T) {
 	// prod, live or production), so a "production" environment takes it over.
 	repository := testAccFixture(t, "LARAVEL_CLOUD_TEST_MAIN_BRANCH_REPOSITORY")
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -109,7 +109,7 @@ func testAccCheckDefaultEnvironment(appResource, envResource string) resource.Te
 func TestAccEnvironmentResource_update(t *testing.T) {
 	appName := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -142,7 +142,7 @@ func TestAccEnvironmentResource_vanityDomain(t *testing.T) {
 	appName := testAccName()
 	vanity := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -174,7 +174,7 @@ func TestAccEnvironmentResource_readBack(t *testing.T) {
 	appName := testAccName()
 	var envID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -231,7 +231,7 @@ func TestAccEnvironmentResource_hibernationRefused(t *testing.T) {
 	appName := testAccName()
 	var envID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -328,7 +328,7 @@ func TestAccEnvironmentResource_attachmentReadBack(t *testing.T) {
 	cacheName := testAccName()
 	var envID, cacheID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -371,7 +371,7 @@ func TestAccEnvironmentResource_cacheSameApply(t *testing.T) {
 	appName := testAccName()
 	cacheName := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{

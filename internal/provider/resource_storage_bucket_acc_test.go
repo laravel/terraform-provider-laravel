@@ -20,7 +20,7 @@ func TestAccStorageBucket_renameKeyKeepsBucket(t *testing.T) {
 	name := testAccName()
 	var bucketID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		// Every bucket gets an access key on create, and the API refuses to
