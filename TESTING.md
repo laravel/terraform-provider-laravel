@@ -147,7 +147,8 @@ requests from forks, which never get secrets on their own. The Acceptance
 Tests job also runs when the CI workflow is run by hand on `main`. Pushes to
 `main` skip it, since the change already passed it in the queue, and so do
 pull requests, since every run creates billable resources: run the acceptance
-tests a change touches locally before opening one.
+tests a change touches locally before opening one. CI's weekly run on `main`
+skips it too.
 
 If any check fails in the queue, the Report Merge Queue Failure job comments
 on the pull request with the failed checks, the failed acceptance tests and a

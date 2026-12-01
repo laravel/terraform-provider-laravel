@@ -11,6 +11,11 @@ on:
   # Runs everything again by hand. The acceptance tests run only when the
   # dispatched ref is main (see the acceptance job).
   workflow_dispatch:
+  # Weekly on main, without the acceptance tests: new vulnerabilities are
+  # published (see govulncheck and zizmor) and new Terraform versions come
+  # out (see the plan tests) while the code stays the same.
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
@@ -21,9 +26,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      # Actions are pinned to a commit, since a tag can be moved to other
+      # code. Each commit is written once per file: its first use defines a
+      # YAML anchor (&checkout_action) that later steps reuse
+      # (*checkout_action). persist-credentials: false drops the token
+      # once the repository is checked out, since no step pushes.
+      - uses: &checkout_action actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: &setup_go_action actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: "go.mod"
           cache: true
@@ -36,9 +48,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: *setup_go_action
         with:
           go-version-file: "go.mod"
           cache: true
@@ -51,9 +65,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: *setup_go_action
         with:
           go-version-file: "go.mod"
           cache: true
@@ -66,9 +82,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: *setup_go_action
         with:
           go-version-file: "go.mod"
           cache: true
@@ -87,15 +105,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: *setup_go_action
         with:
           go-version-file: "go.mod"
           cache: true
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.11.3
 
@@ -107,14 +127,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: *setup_go_action
         with:
           go-version-file: "go.mod"
           cache: true
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: &setup_terraform_action hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
 
@@ -152,14 +174,16 @@ jobs:
       matrix:
         terraform: ["1.0.*", "1.8.*", "latest"]
     steps:
-      - uses: actions/checkout@v7
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: *setup_go_action
         with:
           go-version-file: "go.mod"
           cache: true
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: *setup_terraform_action
         with:
           terraform_version: ${{ matrix.terraform }}
           terraform_wrapper: false
@@ -168,6 +192,60 @@ jobs:
         env:
           TF_ACC: "1"
         run: go test ./internal/provider/ -count=1 -run 'Plan$' -timeout 15m
+
+  # govulncheck reports only the vulnerabilities the provider's code can
+  # reach, in the Go modules it uses and in the standard library of the Go
+  # version CI builds with (from go.mod).
+  govulncheck:
+    name: Go Vulnerabilities (govulncheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
+
+      - uses: *setup_go_action
+        with:
+          go-version-file: "go.mod"
+          cache: true
+
+      # An exact version, which the Go checksum database makes immutable.
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  # Fails when a pull request adds or upgrades a dependency with a known
+  # vulnerability of high severity or above. It compares the pull request
+  # with its base branch, so it runs on pull requests only. In the merge
+  # queue it shows as skipped, which counts as passing.
+  dependency-review:
+    name: Dependency Review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  # zizmor audits the workflows themselves: unpinned actions, excessive
+  # permissions, template injection, credentials left on disk, and more.
+  # Findings fail the job and show as annotations, so the job needs no write
+  # permission.
+  zizmor:
+    name: Workflow Security (zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
+
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          advanced-security: false
+          annotations: true
 
   acceptance:
     name: Acceptance Tests
@@ -227,14 +305,16 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v7
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@v7
+      - uses: *setup_go_action
         with:
           go-version-file: "go.mod"
           cache: true
 
-      - uses: hashicorp/setup-terraform@v4
+      - uses: *setup_terraform_action
         with:
           terraform_wrapper: false
 
@@ -273,15 +353,16 @@ jobs:
   # When a pull request fails in the merge queue, GitHub takes it out of the
   # queue but doesn't tell its author what failed. This comments on the pull
   # request with the failed checks, the failed acceptance tests and the logs.
-  # It depends on every check job, so any failure is reported. A failure can
-  # come from the change or from the test environment, so the comment doesn't
-  # blame either, and a maintainer follows up. It's the only job that can
-  # write to pull requests, and it runs no code from the repository.
+  # It depends on every check job that runs in the queue, so any failure is
+  # reported. A failure can come from the change or from the test
+  # environment, so the comment doesn't blame either, and a maintainer
+  # follows up. It's the only job that can write to pull requests, and it
+  # runs no code from the repository.
   merge-queue-failure-report:
     name: Report Merge Queue Failure
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [build, test, vet, fmt, lint, docs, plan, acceptance]
+    needs: [build, test, vet, fmt, lint, docs, plan, govulncheck, zizmor, acceptance]
     if: failure() && github.event_name == 'merge_group'
     permissions:
       pull-requests: write
@@ -301,6 +382,8 @@ jobs:
             Lint=${{ needs.lint.result }}
             Docs Up To Date=${{ needs.docs.result }}
             Plan Tests=${{ needs.plan.result }}
+            Go Vulnerabilities (govulncheck)=${{ needs.govulncheck.result }}
+            Workflow Security (zizmor)=${{ needs.zizmor.result }}
             Acceptance Tests=${{ needs.acceptance.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
