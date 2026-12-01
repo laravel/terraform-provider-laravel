@@ -62,6 +62,26 @@ organization and API token with `make testacc` (see TESTING.md). They create
 real resources, billed to that organization. A test that needs something your
 organization doesn't have skips and says why.
 
+## Security checks
+
+CI runs these on every pull request, and each must pass before the pull
+request can merge:
+
+- **Go Vulnerabilities (govulncheck)** fails when the code can reach a known
+  vulnerability in a Go module or in the Go standard library. Upgrade the
+  module to the fixed version it names. For the standard library, raise the
+  `toolchain` line in `go.mod`.
+- **Dependency Review** fails when the pull request adds or upgrades a
+  dependency with a known vulnerability of high severity or above. Use a
+  version without it.
+- **Workflow Security (zizmor)** audits the GitHub Actions workflows. Pin a
+  new action to a full commit SHA with its version in a comment, as the
+  existing workflows do, and fix whatever else it reports. For a false
+  positive, add a `# zizmor: ignore[<audit>]` comment that says why.
+
+CI also runs weekly on `main`, without the acceptance tests, so a
+vulnerability published after a change merged still fails a check.
+
 ## Documentation
 
 Everything under `docs/` is generated from the provider schema and the files in

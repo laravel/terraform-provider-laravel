@@ -3,11 +3,17 @@ updates:
   # Commit prefixes keep Dependabot's PR titles conventional (see
   # .github/workflows/pr-title.yml). Go module bumps ship in the binary, so
   # "deps" lists them in the changelog; action bumps are CI-only and hidden.
+  #
+  # The cooldown proposes a version only once it is a week old, so a
+  # compromised release is more likely to be caught and pulled before it
+  # reaches us. Security updates skip the cooldown.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
       day: sunday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: ci
@@ -17,6 +23,8 @@ updates:
     schedule:
       interval: weekly
       day: sunday
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     commit-message:
       prefix: deps
