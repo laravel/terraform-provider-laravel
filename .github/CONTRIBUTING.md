@@ -51,9 +51,9 @@ there.
 
 Once a maintainer has approved your pull request and added it to the merge
 queue, GitHub tests it merged onto `main`, acceptance tests included, and
-merges it only if they pass. If they fail, the pull request leaves the queue,
-and a comment on it lists the failed tests and links the run, whose logs are
-public. A failure can come from the change or from the test environment, so a
+merges it only if every check passes. If one fails, the pull request leaves
+the queue, and a comment on it lists the failed checks and tests and links the
+run, whose logs are public. A failure can come from the change or from the test environment, so a
 maintainer checks it and replies. If it's the change, push a fix, and a
 maintainer adds the pull request back to the queue.
 

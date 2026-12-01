@@ -174,16 +174,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     needs: [build, test, vet]
-    # Every run creates and destroys billable resources, so it runs once per
-    # change, in the merge queue: GitHub tests the approved pull request merged
-    # onto main (on a gh-readonly-queue/main/... branch) and only merges it if
-    # this passes. That covers pull requests from forks too, once approved.
-    # It also runs on manual runs of main. Pull requests and pushes to main
-    # skip it. The token only ever meets reviewed code: the acceptance
-    # environment allows deployments from main and the merge queue's branches
-    # only, so a run dispatched on another branch, or a workflow edited on
-    # one, cannot read it.
-    if: github.event_name == 'merge_group' || (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch')
+    # Every run creates and destroys billable resources, so it never runs on
+    # pull requests. It runs in the merge queue: GitHub tests the approved pull
+    # request merged onto main (on a gh-readonly-queue/main/... branch) and only
+    # merges it if this passes, which covers pull requests from forks too. It
+    # also runs on pushes to main, so main stays covered until the queue is
+    # required (that run is then redundant), and on manual runs of main. The
+    # token only ever meets reviewed code: the acceptance environment allows
+    # deployments from main and the merge queue's branches only.
+    if: github.event_name == 'merge_group' || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     # The token and the fixture settings live in this GitHub environment.
     environment: acceptance
     # Acceptance tests create real resources in one shared Cloud account, so
@@ -272,16 +271,17 @@ jobs:
         run: go test ./internal/provider/ -v -sweep=all -sweep-allow-failures -timeout 15m
 
   # When a pull request fails in the merge queue, GitHub takes it out of the
-  # queue but doesn't tell its author which test failed. This comments on the
-  # pull request with the failed tests and the logs. A failure can come from
-  # the change or from the test environment, so the comment doesn't blame
-  # either, and a maintainer follows up. It's the only job that can write to
-  # pull requests, and it runs no code from the repository.
-  acceptance-failure-report:
-    name: Report Acceptance Failure
+  # queue but doesn't tell its author what failed. This comments on the pull
+  # request with the failed checks, the failed acceptance tests and the logs.
+  # It depends on every check job, so any failure is reported. A failure can
+  # come from the change or from the test environment, so the comment doesn't
+  # blame either, and a maintainer follows up. It's the only job that can
+  # write to pull requests, and it runs no code from the repository.
+  merge-queue-failure-report:
+    name: Report Merge Queue Failure
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [acceptance]
+    needs: [build, test, vet, fmt, lint, docs, plan, acceptance]
     if: failure() && github.event_name == 'merge_group'
     permissions:
       pull-requests: write
@@ -293,6 +293,15 @@ jobs:
           # pull request per group.
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
           FAILED_TESTS: ${{ needs.acceptance.outputs.failed_tests }}
+          RESULTS: |
+            Build=${{ needs.build.result }}
+            Unit Tests=${{ needs.test.result }}
+            Vet=${{ needs.vet.result }}
+            Format Check=${{ needs.fmt.result }}
+            Lint=${{ needs.lint.result }}
+            Docs Up To Date=${{ needs.docs.result }}
+            Plan Tests=${{ needs.plan.result }}
+            Acceptance Tests=${{ needs.acceptance.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           pr=$(sed -nE 's#^(refs/heads/)?gh-readonly-queue/[^/]+/pr-([0-9]+)-.*#\2#p' <<< "$QUEUE_REF")
@@ -304,12 +313,16 @@ jobs:
           {
             echo "The checks failed when this pull request was tested in the merge queue, so it was taken out of the queue."
             echo
+            echo "Failed checks:"
+            echo
+            while IFS='=' read -r check result; do
+              if [ "$result" = "failure" ]; then echo "- $check"; fi
+            done <<< "$RESULTS"
             if [ -n "$FAILED_TESTS" ]; then
+              echo
               echo "Failed acceptance tests:"
               echo
               while IFS= read -r test; do echo "- \`$test\`"; done <<< "$FAILED_TESTS"
-            else
-              echo "No individual acceptance test failed: see the logs for the step that did."
             fi
             echo
             echo "Logs: $RUN_URL"
