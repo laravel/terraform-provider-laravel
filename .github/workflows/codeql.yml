@@ -1,0 +1,59 @@
+name: CodeQL
+
+# CodeQL code scanning for the Go code and the workflows. Results show in
+# the repository's Security tab and as the CodeQL check on each pull request.
+#
+# This replaces GitHub's default setup for CodeQL, which didn't scan pull
+# requests from forks. A ruleset that requires code scanning results would
+# have blocked every one of them.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # New queries ship with CodeQL releases, so main is scanned weekly too.
+  schedule:
+    - cron: "41 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Uploads the results to code scanning.
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: go
+            build-mode: autobuild
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # CodeQL builds the Go code with the Go version CI uses.
+      - if: matrix.language == 'go'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      # The same categories as default setup, so existing alerts carry over.
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
