@@ -87,9 +87,16 @@ many as the machine has CPUs, which can hit the organization's plan limits.
 Laravel Cloud allows 120 API requests a minute per organization. Every test in
 one `go test` process shares the provider's limiter of 100 requests a minute
 (and 25 creates), so a run stays under that limit however many tests run at
-once. Two processes against the same organization don't share it, so avoid
-running the suite while another run, such as CI's, is using the same
-organization.
+once. The client the tests use for their own checks and changes outside
+Terraform (`testAccClient()`, and its `Do` for requests the typed methods
+can't express) shares that limiter too. Two processes against the same
+organization don't share it, so avoid running the suite while another run,
+such as CI's, is using the same organization.
+
+Most tests build from the same repository, creating and deleting their own
+applications from it side by side. While an acceptance run is going, the suite
+keeps one extra application built from that repository, named with the test
+prefix, and deletes it at the end, so the repository stays in use throughout.
 
 New acceptance tests should use `resource.ParallelTest` too, and name
 everything with `testAccName()` so they never collide with each other.
