@@ -144,10 +144,10 @@ Changes reach `main` through a merge queue. When an approved pull request is
 added to the queue, GitHub tests it merged onto `main`, and the Acceptance
 Tests job runs there: the change lands only if they pass. That includes pull
 requests from forks, which never get secrets on their own. The Acceptance
-Tests job also runs on pushes to `main` and when the CI workflow is run by
-hand on `main`. Pull requests skip it, since every run creates billable
-resources, so run the acceptance tests a change touches locally before
-opening one.
+Tests job also runs when the CI workflow is run by hand on `main`. Pushes to
+`main` skip it, since the change already passed it in the queue, and so do
+pull requests, since every run creates billable resources: run the acceptance
+tests a change touches locally before opening one.
 
 If any check fails in the queue, the Report Merge Queue Failure job comments
 on the pull request with the failed checks, the failed acceptance tests and a
