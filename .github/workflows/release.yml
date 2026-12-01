@@ -103,12 +103,19 @@ jobs:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
           passphrase: ${{ secrets.GPG_PASSPHRASE }}
 
+      # With cosign on the PATH, the GoReleaser action checks the signature
+      # GoReleaser's own release workflow puts on its checksums, not only the
+      # checksums, before it runs the binary.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          # Pinned to the v2 line: `latest` would silently jump to v3 and
-          # hard-fail on options v3 removes.
-          version: "~> v2"
+          # An exact version: the binary runs with the signing key and a token
+          # that can publish releases, so a new GoReleaser version comes in
+          # through a reviewed change, never on its own.
+          version: v2.20.3
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
