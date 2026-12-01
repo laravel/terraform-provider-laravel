@@ -143,18 +143,23 @@ CI uses `tfci-`.
 Changes reach `main` through a merge queue. When an approved pull request is
 added to the queue, GitHub tests it merged onto `main`, and the Acceptance
 Tests job runs there: the change lands only if they pass. That includes pull
-requests from forks, which never get secrets on their own. The job also runs
-when the CI workflow is run by hand on `main`. Pull requests skip it, since
-every run creates billable resources, so run the acceptance tests a change
-touches locally before opening one.
+requests from forks, which never get secrets on their own. The Acceptance
+Tests job also runs when the CI workflow is run by hand on `main`. Pull
+requests skip it, since every run creates billable resources, so run the
+acceptance tests a change touches locally before opening one.
 
-It reads `LARAVEL_CLOUD_API_TOKEN` from the `acceptance` GitHub environment,
-which only `main` and the merge queue's branches can use, and fails straight
-away if the secret is missing, instead of letting every test skip. The
-fixture variables above can be set as variables of the same environment. CI
-names its resources `tfci-`, so it never sweeps resources from a local run
-against the same organization. Every run ends by running the sweepers. The
-Sweep workflow runs them by hand, for a run that never got that far.
+If the queue's checks fail, the Report Acceptance Failure job comments on the
+pull request with the failed tests and a link to the run. It's the only job
+that can write to pull requests, and it runs no code from the repository.
+
+The Acceptance Tests job reads `LARAVEL_CLOUD_API_TOKEN` from the `acceptance`
+GitHub environment, which only `main` and the merge queue's branches can use,
+and fails straight away if the secret is missing, instead of letting every
+test skip. The fixture variables above can be set as variables of the same
+environment. CI names its resources `tfci-`, so it never sweeps resources from
+a local run against the same organization. Every run ends by running the
+sweepers. The Sweep workflow runs them by hand, for a run that never got that
+far.
 
 ## Plan-check tests (fake API)
 

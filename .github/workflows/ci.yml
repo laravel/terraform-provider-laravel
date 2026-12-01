@@ -197,6 +197,9 @@ jobs:
       group: acceptance-${{ github.repository }}
       cancel-in-progress: false
       queue: max
+    # Read by the failure report below, which tells the pull request's author.
+    outputs:
+      failed_tests: ${{ steps.failures.outputs.tests }}
     env:
       TF_ACC: "1"
       LARAVEL_CLOUD_API_TOKEN: ${{ secrets.LARAVEL_CLOUD_API_TOKEN }}
@@ -241,8 +244,21 @@ jobs:
       # are ParallelTests: -parallel 4 runs four at a time, while the
       # provider's shared limiter keeps the whole run under the
       # organization's request limit (see TESTING.md).
+      # The output is also kept in a file, for the failure report. shell: bash
+      # adds pipefail, so the step still fails with the tests.
       - name: Run acceptance tests
-        run: go test ./internal/provider/ -run '^TestAcc' -v -count=1 -parallel 4 -timeout 55m
+        shell: bash
+        run: go test ./internal/provider/ -run '^TestAcc' -v -count=1 -parallel 4 -timeout 55m 2>&1 | tee "$RUNNER_TEMP/acceptance.log"
+
+      - name: Record failed tests
+        id: failures
+        if: always() && github.event_name == 'merge_group'
+        run: |
+          {
+            echo 'tests<<EOF'
+            grep -oE '^--- FAIL: TestAcc[A-Za-z0-9_]+' "$RUNNER_TEMP/acceptance.log" 2>/dev/null | sed 's/^--- FAIL: //' | sort -u || true
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
 
       # A failed, timed-out or cancelled test can leave tfci- resources
       # behind, so every run cleans up after itself. It runs inside the
@@ -254,3 +270,51 @@ jobs:
         if: always() && env.LARAVEL_CLOUD_API_TOKEN != ''
         timeout-minutes: 15
         run: go test ./internal/provider/ -v -sweep=all -sweep-allow-failures -timeout 15m
+
+  # When a pull request fails in the merge queue, GitHub takes it out of the
+  # queue but doesn't tell its author which test failed. This comments on the
+  # pull request with the failed tests and the logs. A failure can come from
+  # the change or from the test environment, so the comment doesn't blame
+  # either, and a maintainer follows up. It's the only job that can write to
+  # pull requests, and it runs no code from the repository.
+  acceptance-failure-report:
+    name: Report Acceptance Failure
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [acceptance]
+    if: failure() && github.event_name == 'merge_group'
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # gh-readonly-queue/main/pr-<number>-<sha>; the queue tests one
+          # pull request per group.
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          FAILED_TESTS: ${{ needs.acceptance.outputs.failed_tests }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pr=$(sed -nE 's#^(refs/heads/)?gh-readonly-queue/[^/]+/pr-([0-9]+)-.*#\2#p' <<< "$QUEUE_REF")
+          if [ -z "$pr" ]; then
+            echo "::warning::No pull request number in $QUEUE_REF, so nothing to comment on."
+            exit 0
+          fi
+
+          {
+            echo "The checks failed when this pull request was tested in the merge queue, so it was taken out of the queue."
+            echo
+            if [ -n "$FAILED_TESTS" ]; then
+              echo "Failed acceptance tests:"
+              echo
+              while IFS= read -r test; do echo "- \`$test\`"; done <<< "$FAILED_TESTS"
+            else
+              echo "No individual acceptance test failed: see the logs for the step that did."
+            fi
+            echo
+            echo "Logs: $RUN_URL"
+            echo
+            echo "This can come from the change or from the test environment. A maintainer will check and reply here. If it's the change, push a fix and a maintainer will add the pull request back to the queue."
+          } > comment.md
+
+          gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file comment.md

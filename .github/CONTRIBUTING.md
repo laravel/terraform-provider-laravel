@@ -51,9 +51,11 @@ there.
 
 Once a maintainer has approved your pull request and added it to the merge
 queue, GitHub tests it merged onto `main`, acceptance tests included, and
-merges it only if they pass. If they fail, the pull request leaves the queue
-and its timeline links the failed run, whose logs are public. Push a fix, and a
-maintainer adds it back to the queue.
+merges it only if they pass. If they fail, the pull request leaves the queue,
+and a comment on it lists the failed tests and links the run, whose logs are
+public. A failure can come from the change or from the test environment, so a
+maintainer checks it and replies. If it's the change, push a fix, and a
+maintainer adds the pull request back to the queue.
 
 To run the acceptance tests yourself first, use your own Laravel Cloud
 organization and API token with `make testacc` (see TESTING.md). They create
