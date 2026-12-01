@@ -174,15 +174,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     needs: [build, test, vet]
-    # Every run creates and destroys billable resources, so it never runs on
-    # pull requests. It runs in the merge queue: GitHub tests the approved pull
-    # request merged onto main (on a gh-readonly-queue/main/... branch) and only
-    # merges it if this passes, which covers pull requests from forks too. It
-    # also runs on pushes to main, so main stays covered until the queue is
-    # required (that run is then redundant), and on manual runs of main. The
-    # token only ever meets reviewed code: the acceptance environment allows
-    # deployments from main and the merge queue's branches only.
-    if: github.event_name == 'merge_group' || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
+    # Every run creates and destroys billable resources, so it runs once per
+    # change, in the merge queue: GitHub tests the approved pull request merged
+    # onto main (on a gh-readonly-queue/main/... branch) and only merges it if
+    # this passes, which covers pull requests from forks too. A push to main has
+    # already passed it there, so pushes skip it, as do pull requests. It also
+    # runs on manual runs of main. The token only ever meets reviewed code: the
+    # acceptance environment allows deployments from main and the merge queue's
+    # branches only.
+    if: github.event_name == 'merge_group' || (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch')
     # The token and the fixture settings live in this GitHub environment.
     environment: acceptance
     # Acceptance tests create real resources in one shared Cloud account, so
