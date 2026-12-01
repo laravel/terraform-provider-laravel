@@ -15,9 +15,9 @@ jobs:
     name: Sweep Test Resources
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Like the acceptance tests, only code that is already on main runs with
-    # the token. The acceptance environment allows deployments from main
-    # only, too.
+    # Only code that is already on main runs a sweep with the token. The
+    # acceptance environment allows deployments from main and the merge
+    # queue's branches only.
     if: github.ref == 'refs/heads/main'
     environment: acceptance
     # The acceptance job's group, so a sweep never deletes resources a running
