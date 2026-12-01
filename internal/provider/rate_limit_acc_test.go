@@ -14,10 +14,14 @@ import (
 // organization 15 times at 30 requests a minute: after a burst of 3, the
 // other 12 wait 2 seconds each, so the plan alone takes at least 24 seconds.
 //
-// It creates nothing and keeps well under the organization's 120 requests a
-// minute, so it is safe to run while other tests share the organization. It
-// does not burst past the limit to show a 429 being retried: that would
-// throttle every other client of the organization.
+// It creates nothing and, on its own, keeps well under the organization's
+// 120 requests a minute. It does not burst past the limit to show a 429 being
+// retried: that would throttle every other client of the organization.
+//
+// Unlike the other acceptance tests, it is not a ParallelTest. They share
+// one limiter of the provider's default 100 requests a minute, and its own
+// 30 a minute on top of that could push the organization past 120. Go runs
+// the sequential tests before it resumes the parallel ones, so it runs alone.
 func TestAccProvider_pacedReads(t *testing.T) {
 	var start time.Time
 	resource.Test(t, resource.TestCase{

@@ -23,7 +23,7 @@ func TestAccDatabaseUser_basic(t *testing.T) {
 	addr := "laravel_cloud_database_user.test"
 	var clusterID, userID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy: func(*terraform.State) error {

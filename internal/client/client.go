@@ -94,6 +94,13 @@ func WithHTTPClient(h *http.Client) ClientOption {
 // Low-level HTTP helpers
 // ---------------------------------------------------------------------
 
+// Do sends a request that the typed methods can't express, such as a field set
+// to null, with the same pacing and retries they get. Acceptance tests use it
+// for changes they make outside Terraform.
+func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
+	return c.do(ctx, method, path, body, out)
+}
+
 // do sends one API request, paced by the client's limiters. A read that the
 // API refused because of load (429, 502, 503, 504) is retried after a delay;
 // a 429 also holds back every other request this process sends to the

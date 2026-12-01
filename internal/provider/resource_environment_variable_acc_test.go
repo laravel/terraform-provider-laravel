@@ -19,7 +19,7 @@ func TestAccEnvironmentVariables_emptyMap(t *testing.T) {
 	name := testAccName()
 	addr := "laravel_cloud_environment_variables.test"
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -52,7 +52,7 @@ func TestAccEnvironmentVariables_destroyAfterExternalRemoval(t *testing.T) {
 	name := testAccName()
 	addr := "laravel_cloud_environment_variables.test"
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -86,7 +86,7 @@ func TestAccEnvironmentVariables_limit(t *testing.T) {
 	name := testAccName()
 	addr := "laravel_cloud_environment_variables.test"
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{

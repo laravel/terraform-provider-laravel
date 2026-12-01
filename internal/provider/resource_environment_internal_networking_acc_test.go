@@ -72,7 +72,7 @@ func TestAccEnvironmentInternalNetworking_basic(t *testing.T) {
 	name := testAccName()
 	const addr = "laravel_cloud_environment_internal_networking.backend"
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{

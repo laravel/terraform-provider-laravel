@@ -21,7 +21,7 @@ func TestAccBackgroundProcess_worker(t *testing.T) {
 	const addr = "laravel_cloud_background_process.test"
 	var processID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy: func(*terraform.State) error {

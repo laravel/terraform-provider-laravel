@@ -21,7 +21,7 @@ func TestAccInstance_managedQueue(t *testing.T) {
 	const addr = "laravel_cloud_instance.queue"
 	var queueID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy: func(*terraform.State) error {
@@ -73,7 +73,7 @@ func TestAccInstance_managedQueueRename(t *testing.T) {
 		fmt.Sprintf("name           = %q\n  type           = \"managed_queue\"", name),
 		fmt.Sprintf("name           = %q\n  type           = \"managed_queue\"", renamed), 1)
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -159,7 +159,7 @@ func TestAccInstance_fifoQueue(t *testing.T) {
 	name := testAccName()
 	const addr = "laravel_cloud_instance.queue"
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -232,7 +232,7 @@ resource "laravel_cloud_instance" "second" {
 		}
 	}
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -282,7 +282,7 @@ func TestAccInstance_autoScaling(t *testing.T) {
 	name := testAccName()
 	const addr = "laravel_cloud_instance.worker"
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -415,7 +415,7 @@ func TestAccInstance_appSettings(t *testing.T) {
 	name := testAccName()
 	const addr = "laravel_cloud_instance.app"
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -478,7 +478,7 @@ func TestAccInstance_adoptApp(t *testing.T) {
 	name := testAccName()
 	const addr = "laravel_cloud_instance.app"
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{

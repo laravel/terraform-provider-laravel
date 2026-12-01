@@ -22,7 +22,7 @@ func TestAccWebsocketApplication_createWithServer(t *testing.T) {
 	name := testAccName()
 	var serverID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		CheckDestroy: func(*terraform.State) error {

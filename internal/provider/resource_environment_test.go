@@ -3,11 +3,8 @@ package provider
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -19,7 +16,7 @@ import (
 func TestAccEnvironmentResource_basic(t *testing.T) {
 	appName := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -62,7 +59,7 @@ func TestAccEnvironmentResource_adoptDefault(t *testing.T) {
 	// prod, live or production), so a "production" environment takes it over.
 	repository := testAccFixture(t, "LARAVEL_CLOUD_TEST_MAIN_BRANCH_REPOSITORY")
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -109,7 +106,7 @@ func testAccCheckDefaultEnvironment(appResource, envResource string) resource.Te
 func TestAccEnvironmentResource_update(t *testing.T) {
 	appName := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -142,7 +139,7 @@ func TestAccEnvironmentResource_vanityDomain(t *testing.T) {
 	appName := testAccName()
 	vanity := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -174,7 +171,7 @@ func TestAccEnvironmentResource_readBack(t *testing.T) {
 	appName := testAccName()
 	var envID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -231,7 +228,7 @@ func TestAccEnvironmentResource_hibernationRefused(t *testing.T) {
 	appName := testAccName()
 	var envID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -280,11 +277,13 @@ resource "laravel_cloud_environment" "test" {
 // testAccMoveAppInstanceToPro moves the environment's app instance to a Pro
 // size outside Terraform. The API allows that only with hibernation off, which
 // takes hibernation_timeout: null -- a null the client's instance request
-// cannot send -- so this is a raw request.
+// cannot send -- so it goes through the client's Do, which paces it like
+// every other request.
 func testAccMoveAppInstanceToPro(t *testing.T, envID string) {
 	t.Helper()
 	ctx := context.Background()
-	instances, err := testAccClient().ListInstances(ctx, envID)
+	c := testAccClient()
+	instances, err := c.ListInstances(ctx, envID)
 	if err != nil {
 		t.Fatalf("listing instances: %v", err)
 	}
@@ -297,26 +296,9 @@ func testAccMoveAppInstanceToPro(t *testing.T, envID string) {
 	if appInstance == "" {
 		t.Fatalf("environment %s has no app instance", envID)
 	}
-	base := os.Getenv("LARAVEL_CLOUD_BASE_URL")
-	if base == "" {
-		base = "https://cloud.laravel.com/api"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, base+"/instances/"+appInstance,
-		strings.NewReader(`{"size":"pro.m-1vcpu-4gb","hibernation_timeout":null}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("LARAVEL_CLOUD_API_TOKEN"))
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
+	body := map[string]any{"size": "pro.m-1vcpu-4gb", "hibernation_timeout": nil}
+	if err := c.Do(ctx, http.MethodPatch, "/instances/"+appInstance, body, nil); err != nil {
 		t.Fatalf("resizing the app instance: %v", err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(res.Body)
-		t.Fatalf("resizing the app instance: %s: %s", res.Status, body)
 	}
 }
 
@@ -328,7 +310,7 @@ func TestAccEnvironmentResource_attachmentReadBack(t *testing.T) {
 	cacheName := testAccName()
 	var envID, cacheID string
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -371,7 +353,7 @@ func TestAccEnvironmentResource_cacheSameApply(t *testing.T) {
 	appName := testAccName()
 	cacheName := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{

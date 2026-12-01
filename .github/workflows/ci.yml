@@ -230,9 +230,12 @@ jobs:
           terraform_wrapper: false
 
       # Unit and plan-check tests run in their own jobs above. The go test
-      # timeout leaves the job time to sweep afterwards.
+      # timeout leaves the job time to sweep afterwards. The acceptance tests
+      # are ParallelTests: -parallel 4 runs four at a time, while the
+      # provider's shared limiter keeps the whole run under the
+      # organization's request limit (see TESTING.md).
       - name: Run acceptance tests
-        run: go test ./internal/provider/ -run '^TestAcc' -v -count=1 -timeout 55m
+        run: go test ./internal/provider/ -run '^TestAcc' -v -count=1 -parallel 4 -timeout 55m
 
       # A failed, timed-out or cancelled test can leave tfci- resources
       # behind, so every run cleans up after itself. It runs inside the

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
@@ -57,11 +59,25 @@ func testAccName() string {
 // testAccClient returns an API client for checks and out-of-band changes
 // that a test makes behind Terraform's back, such as simulating a change the
 // backend makes on its own.
+//
+// It resolves its request rates exactly as the provider does, so it shares
+// the provider's limiter (limiters are shared by base URL, token and rate):
+// the tests' own requests count against the same budget as Terraform's, and
+// parallel tests stay under the organization's limit together.
 func testAccClient() *client.Client {
 	var opts []client.ClientOption
 	if u := os.Getenv("LARAVEL_CLOUD_BASE_URL"); u != "" {
 		opts = append(opts, client.WithBaseURL(u))
 	}
+	perMinute, err := rateLimit(types.Int64Null(), "LARAVEL_CLOUD_MAX_REQUESTS_PER_MINUTE", client.DefaultMaxRequestsPerMinute)
+	if err != nil {
+		log.Fatal(err)
+	}
+	createPerMinute, err := rateLimit(types.Int64Null(), "LARAVEL_CLOUD_MAX_CREATE_REQUESTS_PER_MINUTE", client.DefaultMaxCreateRequestsPerMinute)
+	if err != nil {
+		log.Fatal(err)
+	}
+	opts = append(opts, client.WithRateLimits(perMinute, createPerMinute))
 	return client.NewClient(os.Getenv("LARAVEL_CLOUD_API_TOKEN"), opts...)
 }
 
@@ -69,8 +85,54 @@ func testAccClient() *client.Client {
 // otherwise:
 //
 //	go test ./internal/provider -v -sweep=all
+//
+// Around an acceptance run it keeps one application of its own built from the
+// test repository (see testAccHoldRepository).
 func TestMain(m *testing.M) {
-	resource.TestMain(m)
+	flag.Parse()
+	if f := flag.Lookup("sweep"); f != nil && f.Value.String() != "" {
+		resource.TestMain(m) // runs the sweepers and exits
+		return
+	}
+	release := testAccHoldRepository()
+	code := m.Run()
+	release()
+	os.Exit(code)
+}
+
+// testAccHoldRepository creates one application from the test repository
+// before the acceptance tests start, and returns a func that deletes it.
+// Most tests build from that repository, and they create and delete their own
+// applications from it side by side; the extra application keeps the
+// repository in use for the whole run, whichever test finishes last. It is
+// named with the test prefix, so a sweep removes it if the run is cut short.
+//
+// It does nothing unless acceptance tests can run: TF_ACC and a token are
+// set, and -run, if given, can match a TestAcc test.
+func testAccHoldRepository() func() {
+	if os.Getenv("TF_ACC") == "" || os.Getenv("LARAVEL_CLOUD_API_TOKEN") == "" {
+		return func() {}
+	}
+	if f := flag.Lookup("test.run"); f != nil && f.Value.String() != "" && !strings.Contains(f.Value.String(), "Acc") {
+		return func() {}
+	}
+
+	ctx := context.Background()
+	c := testAccClient()
+	app, err := c.CreateApplication(ctx, client.CreateApplicationRequest{
+		Name:       testAccName(),
+		Repository: testAccRepository(),
+		Region:     "us-east-2",
+	})
+	if err != nil {
+		log.Printf("[WARN] could not create the application that holds the test repository: %v", err)
+		return func() {}
+	}
+	return func() {
+		if err := c.DeleteApplication(ctx, app.ID); err != nil && !client.IsNotFound(err) {
+			log.Printf("[WARN] could not delete %s, which holds the test repository; a sweep removes it: %v", app.Attributes.Name, err)
+		}
+	}
 }
 
 func isTestName(name string) bool {

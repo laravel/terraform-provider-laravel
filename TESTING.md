@@ -76,6 +76,34 @@ destroys cleanly; it takes under a minute in the test organization.
 TF_ACC=1 go test ./internal/provider/ -v -run TestAccApplicationResource_basic -timeout 60m
 ```
 
+### Running in parallel
+
+Acceptance tests use `resource.ParallelTest`, so `-parallel` sets how many run
+at once (`make testacc` and CI use 4). Most of a test's time is spent waiting
+for Laravel Cloud to provision resources, so running them side by side cuts a
+full run from about twenty minutes to about ten. Without `-parallel`, Go runs as
+many as the machine has CPUs, which can hit the organization's plan limits.
+
+Laravel Cloud allows 120 API requests a minute per organization. Every test in
+one `go test` process shares the provider's limiter of 100 requests a minute
+(and 25 creates), so a run stays under that limit however many tests run at
+once. The client the tests use for their own checks and changes outside
+Terraform (`testAccClient()`, and its `Do` for requests the typed methods
+can't express) shares that limiter too. Two processes against the same
+organization don't share it, so avoid running the suite while another run,
+such as CI's, is using the same organization.
+
+Most tests build from the same repository, creating and deleting their own
+applications from it side by side. While an acceptance run is going, the suite
+keeps one extra application built from that repository, named with the test
+prefix, and deletes it at the end, so the repository stays in use throughout.
+
+New acceptance tests should use `resource.ParallelTest` too, and name
+everything with `testAccName()` so they never collide with each other.
+`TestAccProvider_pacedReads` is the exception: it sets its own request rate,
+so it stays a sequential `resource.Test`, which Go runs before the parallel
+ones.
+
 ### Debugging
 
 Enable Terraform debug logging:
@@ -171,5 +199,6 @@ Tests use `terraform-plugin-testing` and follow the usual Terraform provider pat
 1. Use `testAccPreCheck(t)` in every test's `PreCheck` to check the API token
 2. Use `testAccProtoV6ProviderFactories` as the provider factory
 3. Name resources with `testAccName()`, which adds the test prefix the sweepers rely on
-4. Include both create and import test steps
-5. Test updates in a separate test function with multiple steps
+4. Use `resource.ParallelTest` for acceptance tests (see "Running in parallel")
+5. Include both create and import test steps
+6. Test updates in a separate test function with multiple steps

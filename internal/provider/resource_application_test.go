@@ -17,7 +17,7 @@ import (
 func TestAccApplicationResource_basic(t *testing.T) {
 	rName := testAccName()
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -81,7 +81,7 @@ resource "laravel_cloud_environment" "test" {
 	monorepo := testAccFixture(t, "LARAVEL_CLOUD_TEST_MONOREPO_REPOSITORY")
 	const backend = `root_directory = "backend"`
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
@@ -168,7 +168,7 @@ resource "laravel_cloud_environment" "staging" {
 	const env = "laravel_cloud_environment.staging"
 	staging := config.Variables{"staging_id": lazyStringVariable{&stagingID}}
 
-	resource.Test(t, resource.TestCase{
+	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
