@@ -41,6 +41,25 @@ CI requires `make test` and `make testplan` to pass on a pull request. Run both
 before you open one. See [TESTING.md](../TESTING.md) for the
 full breakdown, including how the fake API works.
 
+### Acceptance tests and the merge queue
+
+Your pull request runs every check except the acceptance tests: those need an
+API token, and pull requests never get one. (A first-time contributor's first
+run also waits for a maintainer to approve it.) The plan tests against the
+fake API are the check you can rely on before review, so cover your change
+there.
+
+Once a maintainer has approved your pull request and added it to the merge
+queue, GitHub tests it merged onto `main`, acceptance tests included, and
+merges it only if they pass. If they fail, the pull request leaves the queue
+and its timeline links the failed run, whose logs are public. Push a fix, and a
+maintainer adds it back to the queue.
+
+To run the acceptance tests yourself first, use your own Laravel Cloud
+organization and API token with `make testacc` (see TESTING.md). They create
+real resources, billed to that organization. A test that needs something your
+organization doesn't have skips and says why.
+
 ## Documentation
 
 Everything under `docs/` is generated from the provider schema and the files in
@@ -57,6 +76,9 @@ CI fails if the committed docs differ from what the generator produces.
 
 - Target `main`.
 - Include a test that fails without your change.
-- Update `CHANGELOG.md` under `## [Unreleased]`.
+- Write the title as a conventional commit for provider users, as the pull
+  request template describes: it becomes the squash commit and the changelog
+  line. Don't edit `CHANGELOG.md`; release-please writes it (see
+  [RELEASE.md](../RELEASE.md)).
 - Adding or changing a resource attribute means updating its schema
   `Description`, because that text is what the Terraform Registry shows.
