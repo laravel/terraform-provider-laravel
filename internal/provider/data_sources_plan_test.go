@@ -237,26 +237,33 @@ data "laravel_cloud_database_clusters" "none" {
 // TestDatabaseClustersDataSourceSharedIDPlan covers a restored Serverless
 // Postgres cluster, which the API lists under its source's ID. Its id must be
 // null, even when the name filter leaves the source out of the list, so that
-// it cannot be passed on to change the source.
+// it cannot be passed on to change the source. Neither cluster has a creation
+// time and both share an ID, so only the name orders them, whichever order the
+// API lists them in.
 func TestDatabaseClustersDataSourceSharedIDPlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
-	source := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
-		Name: "shop-postgres", Type: "neon_serverless_postgres", Version: "17", Region: "us-east-2",
-	})
-	c := client.NewClient("test-token", client.WithBaseURL(baseURL))
-	// A new cluster refuses a restore as busy until it is available.
-	var err error
-	for range clusterCreatingRefusals + 1 {
-		if _, err = c.CreateDatabaseRestore(t.Context(), source.ID, client.CreateDatabaseRestoreRequest{Name: "shop-postgres-restored"}); err == nil {
-			break
-		}
-	}
-	if err != nil {
-		t.Fatalf("restoring database cluster: %v", err)
-	}
+	for _, reversed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reversed=%t", reversed), func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			f.mu.Lock()
+			f.listReversed = reversed
+			f.mu.Unlock()
+			source := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+				Name: "shop-postgres", Type: "neon_serverless_postgres", Version: "17", Region: "us-east-2",
+			})
+			c := client.NewClient("test-token", client.WithBaseURL(baseURL))
+			// A new cluster refuses a restore as busy until it is available.
+			var err error
+			for range clusterCreatingRefusals + 1 {
+				if _, err = c.CreateDatabaseRestore(t.Context(), source.ID, client.CreateDatabaseRestoreRequest{Name: "shop-postgres-restored"}); err == nil {
+					break
+				}
+			}
+			if err != nil {
+				t.Fatalf("restoring database cluster: %v", err)
+			}
 
-	const ds = "data.laravel_cloud_database_clusters"
-	runDataSourcePlan(t, baseURL, `
+			const ds = "data.laravel_cloud_database_clusters"
+			runDataSourcePlan(t, baseURL, `
 data "laravel_cloud_database_clusters" "restored" {
   name = "restored"
 }
@@ -265,21 +272,23 @@ data "laravel_cloud_database_clusters" "both" {
   name = "shop-postgres"
 }
 `,
-		[]statecheck.StateCheck{
-			statecheck.ExpectKnownValue(ds+".restored", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
-				knownvalue.ObjectPartial(map[string]knownvalue.Check{
-					"id": knownvalue.Null(), "name": knownvalue.StringExact("shop-postgres-restored"),
-				}),
-			})),
-			statecheck.ExpectKnownValue(ds+".both", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
-				knownvalue.ObjectPartial(map[string]knownvalue.Check{
-					"id": knownvalue.StringExact(source.ID), "name": knownvalue.StringExact("shop-postgres"),
-				}),
-				knownvalue.ObjectPartial(map[string]knownvalue.Check{
-					"id": knownvalue.Null(), "name": knownvalue.StringExact("shop-postgres-restored"),
-				}),
-			})),
+				[]statecheck.StateCheck{
+					statecheck.ExpectKnownValue(ds+".restored", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+						knownvalue.ObjectPartial(map[string]knownvalue.Check{
+							"id": knownvalue.Null(), "name": knownvalue.StringExact("shop-postgres-restored"),
+						}),
+					})),
+					statecheck.ExpectKnownValue(ds+".both", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+						knownvalue.ObjectPartial(map[string]knownvalue.Check{
+							"id": knownvalue.StringExact(source.ID), "name": knownvalue.StringExact("shop-postgres"),
+						}),
+						knownvalue.ObjectPartial(map[string]knownvalue.Check{
+							"id": knownvalue.Null(), "name": knownvalue.StringExact("shop-postgres-restored"),
+						}),
+					})),
+				})
 		})
+	}
 }
 
 // seedDatabaseCluster creates a database cluster in the fake API.

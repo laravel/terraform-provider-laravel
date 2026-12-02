@@ -132,7 +132,9 @@ func (d *EdgeNetworksDataSource) Read(ctx context.Context, req datasource.ReadRe
 		resp.Diagnostics.AddError("Unable to read edge networks", err.Error())
 		return
 	}
-	sortByCreation(networks, func(n client.EdgeNetworkData) (*string, string) { return n.Attributes.CreatedAt, n.ID })
+	sortByCreation(networks, func(n client.EdgeNetworkData) (*string, string, string) {
+		return n.Attributes.CreatedAt, n.ID, n.Attributes.Name
+	})
 
 	state.ID = types.StringValue("edge_networks")
 	// An empty result must be an empty list, not a null one: a nil

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -332,6 +333,9 @@ func (f *fakeCloud) genList(s crudSpec) http.HandlerFunc {
 					out = append(out, f.dataWithParent(s, o.id, s.withoutCreateOnly(o.attrs)))
 				}
 			}
+		}
+		if f.listReversed {
+			slices.Reverse(out)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": out})
 	}

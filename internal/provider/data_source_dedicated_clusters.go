@@ -131,7 +131,9 @@ func (d *DedicatedClustersDataSource) Read(ctx context.Context, req datasource.R
 		resp.Diagnostics.AddError("Unable to read dedicated clusters", err.Error())
 		return
 	}
-	sortByCreation(clusters, func(c client.DedicatedClusterData) (*string, string) { return c.Attributes.CreatedAt, c.ID })
+	sortByCreation(clusters, func(c client.DedicatedClusterData) (*string, string, string) {
+		return c.Attributes.CreatedAt, c.ID, c.Attributes.Name
+	})
 
 	state.ID = types.StringValue("dedicated_clusters")
 	// An empty result must be an empty list, not a null one: a nil

@@ -170,7 +170,9 @@ func (d *EnvironmentsDataSource) Read(ctx context.Context, req datasource.ReadRe
 		resp.Diagnostics.AddError("Unable to read environments", err.Error())
 		return
 	}
-	sortByCreation(envs, func(e client.EnvironmentData) (*string, string) { return e.Attributes.CreatedAt, e.ID })
+	sortByCreation(envs, func(e client.EnvironmentData) (*string, string, string) {
+		return e.Attributes.CreatedAt, e.ID, e.Attributes.Name
+	})
 
 	state.ID = state.ApplicationID
 	// An empty result must be an empty list, not a null one: a nil

@@ -161,7 +161,9 @@ func (d *ApplicationsDataSource) Read(ctx context.Context, req datasource.ReadRe
 		resp.Diagnostics.AddError("Unable to read applications", err.Error())
 		return
 	}
-	sortByCreation(apps, func(a client.ApplicationData) (*string, string) { return a.Attributes.CreatedAt, a.ID })
+	sortByCreation(apps, func(a client.ApplicationData) (*string, string, string) {
+		return a.Attributes.CreatedAt, a.ID, a.Attributes.Name
+	})
 
 	state.ID = types.StringValue("applications")
 	// An empty result must be an empty list, not a null one: a nil

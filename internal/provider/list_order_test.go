@@ -5,9 +5,11 @@ import (
 	"testing"
 )
 
+// TestSortByCreation sorts the same items in two opposite input orders, since
+// the result must not depend on the order the API returns.
 func TestSortByCreation(t *testing.T) {
 	type item struct {
-		label     string
+		name      string
 		createdAt *string
 		id        string
 	}
@@ -18,26 +20,30 @@ func TestSortByCreation(t *testing.T) {
 		{"same time, higher ID", ptr("2026-01-01T00:00:00.000000Z"), "e"},
 		{"same time, lower ID", ptr("2026-01-01T00:00:00Z"), "d"},
 		{"oldest, with an offset", ptr("2026-01-01T01:00:00+02:00"), "f"},
-		{"shared ID, listed first", ptr("2026-01-01T12:00:00Z"), "g"},
-		{"shared ID, listed second", ptr("2026-01-01T12:00:00Z"), "g"},
-	}
-	sortByCreation(items, func(i item) (*string, string) { return i.createdAt, i.id })
-
-	got := make([]string, 0, len(items))
-	for _, i := range items {
-		got = append(got, i.label)
+		{"shared ID, name b", ptr("2026-01-01T12:00:00Z"), "g"},
+		{"shared ID, name a", ptr("2026-01-01T12:00:00Z"), "g"},
 	}
 	want := []string{
 		"oldest, with an offset",
 		"same time, lower ID",
 		"same time, higher ID",
-		"shared ID, listed first",
-		"shared ID, listed second",
+		"shared ID, name a",
+		"shared ID, name b",
 		"newest",
 		"no timestamp",
 		"unreadable timestamp",
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("order = %q, want %q", got, want)
+
+	reversed := slices.Clone(items)
+	slices.Reverse(reversed)
+	for _, input := range [][]item{slices.Clone(items), reversed} {
+		sortByCreation(input, func(i item) (*string, string, string) { return i.createdAt, i.id, i.name })
+		got := make([]string, 0, len(input))
+		for _, i := range input {
+			got = append(got, i.name)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("order = %q, want %q", got, want)
+		}
 	}
 }

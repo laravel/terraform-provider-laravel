@@ -9,13 +9,14 @@ import (
 // sortByCreation sorts a list that the API returns in no guaranteed order, so
 // that the list, and any index into it, stays the same between reads. Oldest
 // first is the order the API returns today, so sorting moves nothing, and a
-// new item goes to the end instead of shifting the others. The ID breaks ties,
-// and an item without a readable creation time goes last.
-func sortByCreation[T any](items []T, key func(T) (createdAt *string, id string)) {
+// new item goes to the end instead of shifting the others. The ID, then the
+// name, break ties, since two items can share an ID. An item without a
+// readable creation time goes last.
+func sortByCreation[T any](items []T, key func(T) (createdAt *string, id, name string)) {
 	slices.SortStableFunc(items, func(a, b T) int {
-		aCreated, aID := key(a)
-		bCreated, bID := key(b)
-		return cmp.Or(compareCreatedAt(aCreated, bCreated), cmp.Compare(aID, bID))
+		aCreated, aID, aName := key(a)
+		bCreated, bID, bName := key(b)
+		return cmp.Or(compareCreatedAt(aCreated, bCreated), cmp.Compare(aID, bID), cmp.Compare(aName, bName))
 	})
 }
 

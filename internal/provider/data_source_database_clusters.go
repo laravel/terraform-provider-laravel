@@ -160,7 +160,9 @@ func (d *DatabaseClustersDataSource) Read(ctx context.Context, req datasource.Re
 		resp.Diagnostics.AddError("Unable to read database clusters", err.Error())
 		return
 	}
-	sortByCreation(clusters, func(c client.DatabaseClusterData) (*string, string) { return c.Attributes.CreatedAt, c.ID })
+	sortByCreation(clusters, func(c client.DatabaseClusterData) (*string, string, string) {
+		return c.Attributes.CreatedAt, c.ID, c.Attributes.Name
+	})
 
 	filtered := false
 	for _, v := range filters {
