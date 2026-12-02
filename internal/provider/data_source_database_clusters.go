@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"fmt"
-	"sort"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -76,7 +75,7 @@ func (d *DatabaseClustersDataSource) Schema(_ context.Context, _ datasource.Sche
 			},
 			"clusters": schema.ListNestedAttribute{
 				Computed:    true,
-				Description: "Matching database clusters, sorted by name.",
+				Description: "Matching database clusters, oldest first.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.StringAttribute{
@@ -161,10 +160,8 @@ func (d *DatabaseClustersDataSource) Read(ctx context.Context, req datasource.Re
 		resp.Diagnostics.AddError("Unable to read database clusters", err.Error())
 		return
 	}
-	// The API does not order the list, so it is sorted here to keep the
-	// list, and any index into it, stable between reads.
-	sort.SliceStable(clusters, func(i, j int) bool {
-		return clusters[i].Attributes.Name < clusters[j].Attributes.Name
+	sortByCreation(clusters, func(c client.DatabaseClusterData) (*string, string, string) {
+		return c.Attributes.CreatedAt, c.ID, c.Attributes.Name
 	})
 
 	filtered := false

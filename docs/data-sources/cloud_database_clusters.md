@@ -45,7 +45,7 @@ resource "laravel_cloud_database" "app" {
 
 ### Read-Only
 
-- `clusters` (Attributes List) Matching database clusters, sorted by name. (see [below for nested schema](#nestedatt--clusters))
+- `clusters` (Attributes List) Matching database clusters, oldest first. (see [below for nested schema](#nestedatt--clusters))
 - `id` (String) Placeholder identifier.
 
 <a id="nestedatt--clusters"></a>

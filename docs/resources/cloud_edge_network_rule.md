@@ -21,8 +21,10 @@ data "laravel_cloud_edge_networks" "mine" {
   status = "available"
 }
 
+# Filters match as substrings, so pick the exact match out of the list. one()
+# fails the plan if more than one edge network matches.
 locals {
-  edge_network_id = data.laravel_cloud_edge_networks.mine.edge_networks[0].id
+  edge_network_id = one([for n in data.laravel_cloud_edge_networks.mine.edge_networks : n if n.domain == "example.com"]).id
 }
 
 # Block WordPress login probes.

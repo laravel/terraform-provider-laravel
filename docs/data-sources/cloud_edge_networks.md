@@ -35,7 +35,7 @@ data "laravel_cloud_edge_networks" "mine" {
 
 ### Read-Only
 
-- `edge_networks` (Attributes List) Available edge networks. (see [below for nested schema](#nestedatt--edge_networks))
+- `edge_networks` (Attributes List) Available edge networks, oldest first. (see [below for nested schema](#nestedatt--edge_networks))
 - `id` (String) Identifier for this data source.
 
 <a id="nestedatt--edge_networks"></a>

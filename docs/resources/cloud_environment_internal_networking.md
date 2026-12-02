@@ -23,8 +23,10 @@ data "laravel_cloud_dedicated_clusters" "apps" {
   status = "active"
 }
 
+# one() fails the plan if the filters match more than one cluster, instead of
+# picking one: filter further, or set cluster_id to the cluster's ID.
 locals {
-  cluster_id = data.laravel_cloud_dedicated_clusters.apps.clusters[0].id
+  cluster_id = one(data.laravel_cloud_dedicated_clusters.apps.clusters).id
 }
 
 resource "laravel_cloud_application" "example" {

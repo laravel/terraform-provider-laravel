@@ -83,6 +83,9 @@ type fakeCloud struct {
 	// lists each under the ID of the cluster it was restored from and answers
 	// requests for that ID with the source, so they are kept out of objects.
 	restoredSharingID []listedObject
+	// listReversed makes the generic lists return their items in reverse, as
+	// an API with no guaranteed order may. Set it with mu held.
+	listReversed bool
 
 	// vars holds environment variables as the API does: environment ID -> key
 	// -> value. Modelled as an upsert store rather than a whole-set replace,

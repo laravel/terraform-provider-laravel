@@ -47,7 +47,7 @@ resource "laravel_cloud_domain" "staging" {
 
 ### Read-Only
 
-- `environments` (Attributes List) Matching environments. (see [below for nested schema](#nestedatt--environments))
+- `environments` (Attributes List) Matching environments, oldest first. (see [below for nested schema](#nestedatt--environments))
 - `id` (String) Identifier for this data source: the application ID.
 
 <a id="nestedatt--environments"></a>

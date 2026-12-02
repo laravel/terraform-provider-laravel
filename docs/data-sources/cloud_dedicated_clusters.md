@@ -36,7 +36,7 @@ data "laravel_cloud_dedicated_clusters" "apps_us_east_2" {
 
 ### Read-Only
 
-- `clusters` (Attributes List) Available dedicated clusters. (see [below for nested schema](#nestedatt--clusters))
+- `clusters` (Attributes List) Available dedicated clusters, oldest first. (see [below for nested schema](#nestedatt--clusters))
 - `id` (String) Placeholder identifier.
 
 <a id="nestedatt--clusters"></a>
