@@ -79,6 +79,10 @@ type fakeCloud struct {
 	// patches records every PATCH body the generic engine received, by type,
 	// so tests can assert on what the provider sent.
 	patches map[string][]map[string]any
+	// restoredSharingID holds restored Serverless Postgres clusters. The API
+	// lists each under the ID of the cluster it was restored from and answers
+	// requests for that ID with the source, so they are kept out of objects.
+	restoredSharingID []listedObject
 
 	// vars holds environment variables as the API does: environment ID -> key
 	// -> value. Modelled as an upsert store rather than a whole-set replace,

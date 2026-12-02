@@ -44,6 +44,9 @@ type crudSpec struct {
 	// accepts, matched as substrings of the attribute of the same name. Like
 	// the API, the list refuses any other filter with a 400.
 	listFilters []string
+	// listAlso, if set, returns objects the list reports besides the stored
+	// ones. It runs with the fake's lock held.
+	listAlso func() []listedObject
 
 	// createRespID, if set, overrides the id returned in the POST response while
 	// the object is still stored (and listed) under the generated id. Models an
@@ -323,8 +326,21 @@ func (f *fakeCloud) genList(s crudSpec) http.HandlerFunc {
 			}
 			out = append(out, f.dataWithParent(s, id, s.withoutCreateOnly(attrs)))
 		}
+		if s.listAlso != nil {
+			for _, o := range s.listAlso() {
+				if matchesFilters(o.attrs, filters) {
+					out = append(out, f.dataWithParent(s, o.id, s.withoutCreateOnly(o.attrs)))
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": out})
 	}
+}
+
+// listedObject is an object a list reports, under the ID it reports it with.
+type listedObject struct {
+	id    string
+	attrs map[string]any
 }
 
 // matchesFilters reports whether each filtered attribute contains its value.

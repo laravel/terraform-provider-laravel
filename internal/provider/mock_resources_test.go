@@ -105,6 +105,7 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 			collectionPattern: "/databases/clusters", itemPattern: "/databases/clusters/{id}",
 			list: true, patch: true, del: true,
 			listFilters: []string{"name", "type", "region", "status"},
+			listAlso:    func() []listedObject { return f.restoredSharingID },
 			seed:        seedCluster,
 			// The API refuses to shrink storage, which matters once
 			// autoscaling has grown it past the configured value.
@@ -786,6 +787,7 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 				"hostname": "restored.db.test.local", "port": 5432, "protocol": "tcp",
 				"driver": "pgsql", "username": "restored", "password": "restored-secret",
 			}
+			f.restoredSharingID = append(f.restoredSharingID, listedObject{id: sourceID, attrs: restored})
 			writeJSON(w, http.StatusCreated, jsonAPIObject(sourceID, clusterType, restored))
 			return
 		}

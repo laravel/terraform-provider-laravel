@@ -151,9 +151,10 @@ data "laravel_cloud_dedicated_clusters" "none" {
 }
 
 // TestDatabaseClustersDataSourcePlan covers the name, type, region and status
-// filters, a filter that matches nothing, and every attribute read back.
+// filters, a filter that matches nothing, every attribute read back, and the
+// list sorted by name, which is not the order the API returns.
 func TestDatabaseClustersDataSourcePlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
+	f, baseURL := newFakeCloud(t)
 	shop := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
 		Name: "shop-mysql", Type: "laravel_mysql", Version: "8.4", Region: "us-east-2",
 	})
@@ -161,13 +162,20 @@ func TestDatabaseClustersDataSourcePlan(t *testing.T) {
 		Name: "shop-postgres", Type: "neon_serverless_postgres", Version: "17", Region: "eu-west-1",
 	})
 	dedicated := "dedicated-1"
-	seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+	blog := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
 		Name: "blog-mysql", Type: "aws_rds_mysql", Version: "8.0", Region: "us-east-2", ClusterID: &dedicated,
 	})
+	f.mu.Lock()
+	f.objects[clusterType][blog.ID]["status"] = "creating"
+	f.mu.Unlock()
 
 	const ds = "data.laravel_cloud_database_clusters"
 	runDataSourcePlan(t, baseURL, `
 data "laravel_cloud_database_clusters" "all" {}
+
+data "laravel_cloud_database_clusters" "creating" {
+  status = "creating"
+}
 
 data "laravel_cloud_database_clusters" "shops" {
   name = "shop"
@@ -188,7 +196,14 @@ data "laravel_cloud_database_clusters" "none" {
 }
 `,
 		[]statecheck.StateCheck{
-			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(3)),
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-mysql")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-mysql")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-postgres")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".creating", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-mysql")}),
+			})),
 			statecheck.ExpectKnownValue(ds+".shops", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(2)),
 			statecheck.ExpectKnownValue(ds+".shop", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
 				knownvalue.ObjectExact(map[string]knownvalue.Check{
@@ -208,6 +223,54 @@ data "laravel_cloud_database_clusters" "none" {
 			statecheck.ExpectKnownValue(ds+".rds",
 				tfjsonpath.New("clusters").AtSliceIndex(0).AtMapKey("cluster_id"), knownvalue.StringExact("dedicated-1")),
 			statecheck.ExpectKnownValue(ds+".none", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(0)),
+		})
+}
+
+// TestDatabaseClustersDataSourceSharedIDPlan covers a restored Serverless
+// Postgres cluster, which the API lists under its source's ID. Its id must be
+// null, even when the name filter leaves the source out of the list, so that
+// it cannot be passed on to change the source.
+func TestDatabaseClustersDataSourceSharedIDPlan(t *testing.T) {
+	_, baseURL := newFakeCloud(t)
+	source := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+		Name: "shop-postgres", Type: "neon_serverless_postgres", Version: "17", Region: "us-east-2",
+	})
+	c := client.NewClient("test-token", client.WithBaseURL(baseURL))
+	// A new cluster refuses a restore as busy until it is available.
+	var err error
+	for range clusterCreatingRefusals + 1 {
+		if _, err = c.CreateDatabaseRestore(t.Context(), source.ID, client.CreateDatabaseRestoreRequest{Name: "shop-postgres-restored"}); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatalf("restoring database cluster: %v", err)
+	}
+
+	const ds = "data.laravel_cloud_database_clusters"
+	runDataSourcePlan(t, baseURL, `
+data "laravel_cloud_database_clusters" "restored" {
+  name = "restored"
+}
+
+data "laravel_cloud_database_clusters" "both" {
+  name = "shop-postgres"
+}
+`,
+		[]statecheck.StateCheck{
+			statecheck.ExpectKnownValue(ds+".restored", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id": knownvalue.Null(), "name": knownvalue.StringExact("shop-postgres-restored"),
+				}),
+			})),
+			statecheck.ExpectKnownValue(ds+".both", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id": knownvalue.StringExact(source.ID), "name": knownvalue.StringExact("shop-postgres"),
+				}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id": knownvalue.Null(), "name": knownvalue.StringExact("shop-postgres-restored"),
+				}),
+			})),
 		})
 }
 

@@ -45,7 +45,7 @@ resource "laravel_cloud_database" "app" {
 
 ### Read-Only
 
-- `clusters` (Attributes List) Matching database clusters. (see [below for nested schema](#nestedatt--clusters))
+- `clusters` (Attributes List) Matching database clusters, sorted by name. (see [below for nested schema](#nestedatt--clusters))
 - `id` (String) Placeholder identifier.
 
 <a id="nestedatt--clusters"></a>
@@ -56,7 +56,7 @@ Read-Only:
 - `cluster_id` (String) ID of the dedicated cluster the database runs on. Null on shared infrastructure.
 - `created_at` (String) When the cluster was created.
 - `hostname` (String) Hostname to connect to.
-- `id` (String) Database cluster ID.
+- `id` (String) Database cluster ID. Null, with a warning, for a cluster that Laravel Cloud reports under another cluster's ID, as it does for a restored Serverless Postgres cluster: requests for that ID reach the other cluster.
 - `name` (String) Cluster name. Names are unique within an organization.
 - `port` (Number) Port to connect to.
 - `region` (String) Cloud region (such as us-east-2).

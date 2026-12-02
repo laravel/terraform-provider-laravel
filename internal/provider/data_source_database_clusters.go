@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"sort"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -75,12 +76,14 @@ func (d *DatabaseClustersDataSource) Schema(_ context.Context, _ datasource.Sche
 			},
 			"clusters": schema.ListNestedAttribute{
 				Computed:    true,
-				Description: "Matching database clusters.",
+				Description: "Matching database clusters, sorted by name.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.StringAttribute{
-							Computed:    true,
-							Description: "Database cluster ID.",
+							Computed: true,
+							Description: "Database cluster ID. Null, with a warning, for a cluster that Laravel Cloud reports " +
+								"under another cluster's ID, as it does for a restored Serverless Postgres cluster: " +
+								"requests for that ID reach the other cluster.",
 						},
 						"name": schema.StringAttribute{
 							Computed:    true,
@@ -147,12 +150,28 @@ func (d *DatabaseClustersDataSource) Read(ctx context.Context, req datasource.Re
 		return
 	}
 
-	clusters, err := d.client.ListDatabaseClusters(ctx, map[string]string{
+	filters := map[string]string{
 		"name":   state.Name.ValueString(),
 		"type":   state.Type.ValueString(),
 		"region": state.Region.ValueString(),
 		"status": state.Status.ValueString(),
+	}
+	clusters, err := d.client.ListDatabaseClusters(ctx, filters)
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read database clusters", err.Error())
+		return
+	}
+	// The API does not order the list, so it is sorted here to keep the
+	// list, and any index into it, stable between reads.
+	sort.SliceStable(clusters, func(i, j int) bool {
+		return clusters[i].Attributes.Name < clusters[j].Attributes.Name
 	})
+
+	filtered := false
+	for _, v := range filters {
+		filtered = filtered || v != ""
+	}
+	misdirected, err := d.misdirectedIDs(ctx, clusters, filtered)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to read database clusters", err.Error())
 		return
@@ -162,7 +181,7 @@ func (d *DatabaseClustersDataSource) Read(ctx context.Context, req datasource.Re
 	// An empty result must be an empty list, not a null one: a nil
 	// slice decodes to null and makes length()/for_each error.
 	state.Clusters = []DatabaseClusterItemModel{}
-	for _, c := range clusters {
+	for i, c := range clusters {
 		item := DatabaseClusterItemModel{
 			ID:        types.StringValue(c.ID),
 			Name:      types.StringValue(c.Attributes.Name),
@@ -179,8 +198,59 @@ func (d *DatabaseClustersDataSource) Read(ctx context.Context, req datasource.Re
 			item.Hostname = types.StringValue(conn.Hostname)
 			item.Port = types.Int64Value(int64(conn.Port))
 		}
+		if target, ok := misdirected[i]; ok {
+			item.ID = types.StringNull()
+			resp.Diagnostics.AddWarning("Database cluster ID not usable", fmt.Sprintf(
+				"Laravel Cloud reports database cluster %q under the same ID as %q, as it does for a Serverless "+
+					"Postgres cluster restored from another, and answers requests for that ID with %q. Its id is "+
+					"left null, so it cannot be used to change %q by mistake.",
+				c.Attributes.Name, target, target, target))
+		}
 		state.Clusters = append(state.Clusters, item)
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// misdirectedIDs maps the index of each cluster whose ID the API resolves to
+// another cluster to that cluster's name. A restored Serverless Postgres
+// cluster gets the ID of the cluster it was restored from, and requests for
+// that ID reach the source. A filtered list can hold the restored cluster
+// without its source, so IDs are counted across the organization's whole list.
+func (d *DatabaseClustersDataSource) misdirectedIDs(ctx context.Context, clusters []client.DatabaseClusterData, filtered bool) (map[int]string, error) {
+	if len(clusters) == 0 {
+		return nil, nil
+	}
+	all := clusters
+	if filtered {
+		var err error
+		if all, err = d.client.ListDatabaseClusters(ctx, nil); err != nil {
+			return nil, err
+		}
+	}
+	count := map[string]int{}
+	for _, c := range all {
+		count[c.ID]++
+	}
+
+	resolved := map[string]string{}
+	misdirected := map[int]string{}
+	for i, c := range clusters {
+		if count[c.ID] < 2 {
+			continue
+		}
+		name, ok := resolved[c.ID]
+		if !ok {
+			target, err := d.client.GetDatabaseCluster(ctx, c.ID)
+			if err != nil {
+				return nil, fmt.Errorf("reading database cluster %s, which %d clusters share: %w", c.ID, count[c.ID], err)
+			}
+			name = target.Attributes.Name
+			resolved[c.ID] = name
+		}
+		if name != c.Attributes.Name {
+			misdirected[i] = name
+		}
+	}
+	return misdirected, nil
 }
