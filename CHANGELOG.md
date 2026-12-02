@@ -9,6 +9,13 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.9.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.9.0...v1.9.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* sort the list data sources oldest first ([#64](https://github.com/laravel/terraform-provider-laravel/issues/64)) ([ffa2af7](https://github.com/laravel/terraform-provider-laravel/commit/ffa2af74acd7f6c67027f23359e0dff1ca5784b9))
+
 ## [1.9.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.8.1...v1.9.0) (2026-12-02)
 
 
