@@ -124,9 +124,8 @@ func TestCacheTypesDataSourcePlan(t *testing.T) {
 // TestDedicatedClustersDataSourcePlan covers the filters, which the API
 // matches as substrings, and the empty-collection case, which must produce an
 // empty list rather than a null one. A nil Go slice decodes to a null
-// Terraform list, and length()/for_each over null is a hard error. Both
-// clusters share a name, so the list is in ID order, which is not the order
-// the API returns.
+// Terraform list, and length()/for_each over null is a hard error. The list is
+// oldest first, which is neither the order the API returns nor ID order.
 func TestDedicatedClustersDataSourcePlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	const ds = "data.laravel_cloud_dedicated_clusters"
@@ -145,8 +144,8 @@ data "laravel_cloud_dedicated_clusters" "none" {
 `,
 		[]statecheck.StateCheck{
 			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
-				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("cluster-0001")}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("cluster-0002")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("cluster-0001")}),
 			})),
 			statecheck.ExpectKnownValue(ds+".databases", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(1)),
 			statecheck.ExpectKnownValue(ds+".databases",
@@ -157,13 +156,14 @@ data "laravel_cloud_dedicated_clusters" "none" {
 
 // TestDatabaseClustersDataSourcePlan covers the name, type, region and status
 // filters, a filter that matches nothing, every attribute read back, and the
-// list sorted by name, which is not the order the API returns.
+// list oldest first, which is not the order the API returns, nor name or ID
+// order.
 func TestDatabaseClustersDataSourcePlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	shop := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
 		Name: "shop-mysql", Type: "laravel_mysql", Version: "8.4", Region: "us-east-2",
 	})
-	seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+	postgres := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
 		Name: "shop-postgres", Type: "neon_serverless_postgres", Version: "17", Region: "eu-west-1",
 	})
 	dedicated := "dedicated-1"
@@ -172,6 +172,9 @@ func TestDatabaseClustersDataSourcePlan(t *testing.T) {
 	})
 	f.mu.Lock()
 	f.objects[clusterType][blog.ID]["status"] = "creating"
+	f.objects[clusterType][blog.ID]["created_at"] = "2026-01-01T09:00:00.000000Z"
+	f.objects[clusterType][postgres.ID]["created_at"] = "2026-01-02T09:00:00.000000Z"
+	f.objects[clusterType][shop.ID]["created_at"] = "2026-01-03T09:00:00.000000Z"
 	f.mu.Unlock()
 
 	const ds = "data.laravel_cloud_database_clusters"
@@ -203,8 +206,8 @@ data "laravel_cloud_database_clusters" "none" {
 		[]statecheck.StateCheck{
 			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-mysql")}),
-				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-mysql")}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-postgres")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-mysql")}),
 			})),
 			statecheck.ExpectKnownValue(ds+".creating", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-mysql")}),
@@ -221,7 +224,7 @@ data "laravel_cloud_database_clusters" "none" {
 					"cluster_id": knownvalue.Null(),
 					"hostname":   knownvalue.StringExact("db.test.local"),
 					"port":       knownvalue.Int64Exact(3306),
-					"created_at": knownvalue.Null(),
+					"created_at": knownvalue.StringExact("2026-01-03T09:00:00.000000Z"),
 				}),
 			})),
 			statecheck.ExpectKnownValue(ds+".rds", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(1)),
@@ -293,8 +296,8 @@ func seedDatabaseCluster(t *testing.T, baseURL string, req client.CreateDatabase
 	return cluster
 }
 
-// TestEdgeNetworksDataSourcePlan covers the filters and the list sorted by
-// name, which is not the order the API returns.
+// TestEdgeNetworksDataSourcePlan covers the filters and the list oldest first,
+// which is not the order the API returns, nor name or ID order.
 func TestEdgeNetworksDataSourcePlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	const ds = "data.laravel_cloud_edge_networks"
@@ -316,6 +319,9 @@ data "laravel_cloud_edge_networks" "none" {
 					"name": knownvalue.StringExact("Laravel Cloud shared zone"), "tenancy_type": knownvalue.StringExact("shared"),
 				}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"name": knownvalue.StringExact("acme-staging.cloud"), "tenancy_type": knownvalue.StringExact("dedicated"),
+				}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
 					"name": knownvalue.StringExact("acme-demo.cloud"), "tenancy_type": knownvalue.StringExact("dedicated"),
 				}),
 			})),
@@ -328,13 +334,18 @@ data "laravel_cloud_edge_networks" "none" {
 
 // TestApplicationsDataSourcePlan covers the name, region and slug filters,
 // default_environment_id, which the list reports only when it asks for the
-// defaultEnvironment relationship, and the list sorted by name, which is not
-// the order the API returns.
+// defaultEnvironment relationship, and the list oldest first, which is not the
+// order the API returns, nor name or ID order.
 func TestApplicationsDataSourcePlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
+	f, baseURL := newFakeCloud(t)
 	shop := seedApplication(t, baseURL, "shop", "us-east-2")
-	seedApplication(t, baseURL, "shop-admin", "eu-west-1")
-	seedApplication(t, baseURL, "blog", "us-east-2")
+	admin := seedApplication(t, baseURL, "shop-admin", "eu-west-1")
+	blog := seedApplication(t, baseURL, "blog", "us-east-2")
+	f.mu.Lock()
+	f.apps[admin.ID].Attributes.CreatedAt = ptr("2026-01-01T09:00:00.000000Z")
+	f.apps[blog.ID].Attributes.CreatedAt = ptr("2026-01-02T09:00:00.000000Z")
+	f.apps[shop.ID].Attributes.CreatedAt = ptr("2026-01-03T09:00:00.000000Z")
+	f.mu.Unlock()
 
 	const ds = "data.laravel_cloud_applications"
 	runDataSourcePlan(t, baseURL, `
@@ -359,9 +370,9 @@ data "laravel_cloud_applications" "none" {
 `,
 		[]statecheck.StateCheck{
 			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("applications"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-admin")}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog")}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop")}),
-				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-admin")}),
 			})),
 			statecheck.ExpectKnownValue(ds+".shops", tfjsonpath.New("applications"), knownvalue.ListSizeExact(2)),
 			statecheck.ExpectKnownValue(ds+".shop", tfjsonpath.New("applications"), knownvalue.ListExact([]knownvalue.Check{
@@ -377,7 +388,7 @@ data "laravel_cloud_applications" "none" {
 					"default_environment_id":       knownvalue.StringExact(shop.Relationships.DefaultEnvironment.RelatedID()),
 					"framework":                    knownvalue.StringExact("laravel"),
 					"language":                     knownvalue.StringExact("php"),
-					"created_at":                   knownvalue.Null(),
+					"created_at":                   knownvalue.StringExact("2026-01-03T09:00:00.000000Z"),
 				}),
 			})),
 			statecheck.ExpectKnownValue(ds+".blog", tfjsonpath.New("applications"), knownvalue.ListSizeExact(1)),
@@ -388,10 +399,10 @@ data "laravel_cloud_applications" "none" {
 }
 
 // TestEnvironmentsDataSourcePlan covers listing one application's
-// environments, the name, slug and status filters, and the list sorted by
-// name, which is not the order the API returns.
+// environments, the name, slug and status filters, and the list oldest first,
+// which is not the order the API returns, nor name or ID order.
 func TestEnvironmentsDataSourcePlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
+	f, baseURL := newFakeCloud(t)
 	shop := seedApplication(t, baseURL, "shop", "us-east-2")
 	seedApplication(t, baseURL, "blog", "us-east-2")
 	c := client.NewClient("test-token", client.WithBaseURL(baseURL))
@@ -399,9 +410,15 @@ func TestEnvironmentsDataSourcePlan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("creating the staging environment: %v", err)
 	}
-	if _, err := c.CreateEnvironment(t.Context(), shop.ID, client.CreateEnvironmentRequest{Name: "demo", Branch: "demo"}); err != nil {
+	demo, err := c.CreateEnvironment(t.Context(), shop.ID, client.CreateEnvironmentRequest{Name: "demo", Branch: "demo"})
+	if err != nil {
 		t.Fatalf("creating the demo environment: %v", err)
 	}
+	f.mu.Lock()
+	f.envs[staging.ID].Attributes.CreatedAt = ptr("2026-01-01T09:00:00.000000Z")
+	f.envs[demo.ID].Attributes.CreatedAt = ptr("2026-01-02T09:00:00.000000Z")
+	f.envs[shop.Relationships.DefaultEnvironment.RelatedID()].Attributes.CreatedAt = ptr("2026-01-03T09:00:00.000000Z")
+	f.mu.Unlock()
 
 	const ds = "data.laravel_cloud_environments"
 	runDataSourcePlan(t, baseURL, fmt.Sprintf(`
@@ -429,9 +446,9 @@ data "laravel_cloud_environments" "none" {
 			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("id"), knownvalue.StringExact(shop.ID)),
 			// The other application's production environment is not listed.
 			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("environments"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("staging")}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("demo")}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("production")}),
-				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("staging")}),
 			})),
 			statecheck.ExpectKnownValue(ds+".staging", tfjsonpath.New("environments"), knownvalue.ListExact([]knownvalue.Check{
 				knownvalue.ObjectExact(map[string]knownvalue.Check{
@@ -447,7 +464,7 @@ data "laravel_cloud_environments" "none" {
 					"framework":           knownvalue.StringExact("laravel"),
 					"language":            knownvalue.StringExact("php"),
 					"uses_push_to_deploy": knownvalue.Bool(false),
-					"created_at":          knownvalue.Null(),
+					"created_at":          knownvalue.StringExact("2026-01-01T09:00:00.000000Z"),
 				}),
 			})),
 			statecheck.ExpectKnownValue(ds+".production", tfjsonpath.New("environments"), knownvalue.ListSizeExact(1)),

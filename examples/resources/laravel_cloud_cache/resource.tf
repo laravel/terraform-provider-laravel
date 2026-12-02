@@ -25,7 +25,9 @@ resource "laravel_cloud_cache" "locks" {
 
 # An AWS ElastiCache cache on one of the organization's dedicated (Private
 # Cloud) clusters. Pin the cluster: without cluster_id the API picks one of the
-# region's clusters in no defined order.
+# region's clusters in no defined order. one() fails the plan if the filters
+# match more than one cluster, instead of picking one: filter further, or set
+# cluster_id to the cluster's ID.
 data "laravel_cloud_dedicated_clusters" "elasticache" {
   region = "us-east-2"
   type   = "elasticache-clusters"
@@ -38,6 +40,6 @@ resource "laravel_cloud_cache" "elasticache" {
   region               = "us-east-2"
   size                 = "elasticache.cache.t4g.micro"
   auto_upgrade_enabled = false # not supported for ElastiCache
-  cluster_id           = data.laravel_cloud_dedicated_clusters.elasticache.clusters[0].id
+  cluster_id           = one(data.laravel_cloud_dedicated_clusters.elasticache.clusters).id
   # is_public is left out: ElastiCache caches are always private.
 }

@@ -104,17 +104,17 @@ func registerDataSourceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /dedicated-clusters", func(w http.ResponseWriter, r *http.Request) {
 		listFiltered(w, r, []string{"region", "type", "status"}, []map[string]any{
 			{
-				"id": "cluster-0002", "type": "clusters",
+				"id": "cluster-0001", "type": "clusters",
 				"attributes": map[string]any{
-					"name": "prd-use2-ent-acme", "region": "us-east-2", "type": "rds-databases",
+					"name": "prd-use2-ent-acme", "region": "us-east-2", "type": "applications",
 					"tenancy_type": "dedicated", "status": "active",
 					"created_at": "2026-02-09T20:45:55.000000Z",
 				},
 			},
 			{
-				"id": "cluster-0001", "type": "clusters",
+				"id": "cluster-0002", "type": "clusters",
 				"attributes": map[string]any{
-					"name": "prd-use2-ent-acme", "region": "us-east-2", "type": "applications",
+					"name": "prd-use2-ent-acme", "region": "us-east-2", "type": "rds-databases",
 					"tenancy_type": "dedicated", "status": "active",
 					"created_at": "2026-02-02T22:37:57.000000Z",
 				},
@@ -139,6 +139,14 @@ func registerDataSourceRoutes(mux *http.ServeMux) {
 					"name": "Laravel Cloud shared zone", "domain": "laravel.cloud",
 					"tenancy_type": "shared", "status": "available",
 					"created_at": "2025-05-20T12:41:11.000000Z",
+				},
+			},
+			{
+				"id": "edgenet-0003", "type": "edge_networks",
+				"attributes": map[string]any{
+					"name": "acme-staging.cloud", "domain": "acme-staging.cloud",
+					"tenancy_type": "dedicated", "status": "available",
+					"created_at": "2026-01-12T08:00:00.000000Z",
 				},
 			},
 		})

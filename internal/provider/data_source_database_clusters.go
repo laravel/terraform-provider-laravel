@@ -75,7 +75,7 @@ func (d *DatabaseClustersDataSource) Schema(_ context.Context, _ datasource.Sche
 			},
 			"clusters": schema.ListNestedAttribute{
 				Computed:    true,
-				Description: "Matching database clusters, sorted by name.",
+				Description: "Matching database clusters, oldest first.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.StringAttribute{
@@ -160,7 +160,7 @@ func (d *DatabaseClustersDataSource) Read(ctx context.Context, req datasource.Re
 		resp.Diagnostics.AddError("Unable to read database clusters", err.Error())
 		return
 	}
-	sortByNameThenID(clusters, func(c client.DatabaseClusterData) (string, string) { return c.Attributes.Name, c.ID })
+	sortByCreation(clusters, func(c client.DatabaseClusterData) (*string, string) { return c.Attributes.CreatedAt, c.ID })
 
 	filtered := false
 	for _, v := range filters {

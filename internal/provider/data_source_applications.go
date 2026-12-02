@@ -71,7 +71,7 @@ func (d *ApplicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 			},
 			"applications": schema.ListNestedAttribute{
 				Computed:    true,
-				Description: "Matching applications, sorted by name and then by ID.",
+				Description: "Matching applications, oldest first.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.StringAttribute{
@@ -161,7 +161,7 @@ func (d *ApplicationsDataSource) Read(ctx context.Context, req datasource.ReadRe
 		resp.Diagnostics.AddError("Unable to read applications", err.Error())
 		return
 	}
-	sortByNameThenID(apps, func(a client.ApplicationData) (string, string) { return a.Attributes.Name, a.ID })
+	sortByCreation(apps, func(a client.ApplicationData) (*string, string) { return a.Attributes.CreatedAt, a.ID })
 
 	state.ID = types.StringValue("applications")
 	// An empty result must be an empty list, not a null one: a nil
