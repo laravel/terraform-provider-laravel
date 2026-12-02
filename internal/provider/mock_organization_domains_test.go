@@ -41,6 +41,9 @@ type fakeOrgDomains struct {
 	// unavailable makes every domain route answer 404, as Laravel Cloud does
 	// for an organization that cannot manage domains through the API.
 	unavailable bool
+	// deletesNotFound makes that many of the next record deletes answer 404
+	// while the record stays.
+	deletesNotFound int
 	// writes records the method and body of every POST and PUT.
 	writes []fakeDNSWrite
 }
@@ -224,6 +227,11 @@ func (f *fakeCloud) registerOrganizationDomainRoutes(mux *http.ServeMux) {
 			return
 		}
 		if _, ok := record(w, r, d); !ok {
+			return
+		}
+		if f.orgDomains.deletesNotFound > 0 {
+			f.orgDomains.deletesNotFound--
+			notFound(w)
 			return
 		}
 		delete(f.orgDomains.records, r.PathValue("id"))

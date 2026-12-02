@@ -94,7 +94,8 @@ func (r *DNSRecordResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Description: "Record name: `@` for the domain itself, a name relative to the domain such as `www` or " +
 					"`_dmarc`, or a fully qualified name such as `www.example.com`. A trailing dot marks a name " +
 					"absolute. Laravel Cloud stores it lowercase and fully qualified, as `fqdn` shows, and another way " +
-					"of writing the same name is not a change. An imported record's name is relative to the domain.",
+					"of writing the same name is not a change. An imported record's name is relative to the domain, " +
+					"unless that would read as fully qualified (as `mail.example.com.example.com` would in `example.com`).",
 				Validators: []validator.String{
 					stringvalidator.LengthBetween(1, 253),
 				},
@@ -174,7 +175,9 @@ func (r *DNSRecordResource) Configure(_ context.Context, req resource.ConfigureR
 }
 
 // ValidateConfig checks the attributes that only some record types take, so
-// a record the API would refuse fails the plan instead of the apply.
+// a record the API would refuse fails the plan instead of the apply. A value
+// not known yet is checked once it is: Terraform validates the configuration
+// again before it applies it.
 func (r *DNSRecordResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var m DNSRecordResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
@@ -183,19 +186,23 @@ func (r *DNSRecordResource) ValidateConfig(ctx context.Context, req resource.Val
 	}
 	recordType := m.Type.ValueString()
 
+	type optional interface {
+		IsNull() bool
+		IsUnknown() bool
+	}
 	// takes reports whether this record's type takes the attribute, and
 	// refuses the attribute when it does not.
-	takes := func(attr string, v interface{ IsNull() bool }, recordTypes ...string) bool {
+	takes := func(attr string, v optional, recordTypes ...string) bool {
 		if slices.Contains(recordTypes, recordType) {
 			return true
 		}
-		if !v.IsNull() {
+		if isSet(v) {
 			resp.Diagnostics.AddAttributeError(path.Root(attr), "Unexpected "+attr,
 				fmt.Sprintf("%s is only for %s records, and this is a %s record.", attr, strings.Join(recordTypes, " and "), recordType))
 		}
 		return false
 	}
-	need := func(attr string, v interface{ IsNull() bool }) {
+	need := func(attr string, v optional) {
 		if v.IsNull() {
 			resp.Diagnostics.AddAttributeError(path.Root(attr), "Missing "+attr,
 				fmt.Sprintf("A %s record needs %s.", recordType, attr))
@@ -267,7 +274,11 @@ func (r *DNSRecordResource) Read(ctx context.Context, req resource.ReadRequest, 
 	rec, err := r.client.GetDNSRecord(ctx, state.DomainID.ValueString(), state.ID.ValueString())
 	if err != nil {
 		if client.IsNotFound(err) {
-			resp.State.RemoveResource(ctx)
+			if gone, detail := r.recordGone(ctx, state, err); gone {
+				resp.State.RemoveResource(ctx)
+			} else {
+				resp.Diagnostics.AddError("Error reading DNS record", detail)
+			}
 			return
 		}
 		resp.Diagnostics.AddError("Error reading DNS record", err.Error())
@@ -317,9 +328,38 @@ func (r *DNSRecordResource) Delete(ctx context.Context, req resource.DeleteReque
 	}
 
 	err := r.client.DeleteDNSRecord(ctx, state.DomainID.ValueString(), state.ID.ValueString())
-	if err != nil && !client.IsNotFound(err) {
-		resp.Diagnostics.AddError("Error deleting DNS record", err.Error())
+	if err == nil {
+		return
 	}
+	if client.IsNotFound(err) {
+		if gone, detail := r.recordGone(ctx, state, err); !gone {
+			resp.Diagnostics.AddError("Error deleting DNS record", detail)
+		}
+		return
+	}
+	resp.Diagnostics.AddError("Error deleting DNS record", err.Error())
+}
+
+// recordGone reports whether a record the API answered 404 for is really
+// gone: whether its domain's records, listed, leave it out. The 404 alone
+// does not say so, since Laravel Cloud also answers 404 for every route of a
+// domain the token can't reach, and dropping the record from the state then
+// would forget a record that still exists. When it isn't gone, detail says
+// why.
+func (r *DNSRecordResource) recordGone(ctx context.Context, state DNSRecordResourceModel, notFound error) (gone bool, detail string) {
+	records, err := r.client.ListDNSRecords(ctx, state.DomainID.ValueString())
+	if err != nil {
+		return false, fmt.Sprintf("Laravel Cloud answered 404 for DNS record %s, and the records of its domain %s "+
+			"could not be listed to confirm it is gone, so it is kept in the state: %s\n\nIf the domain was "+
+			"removed from the organization, remove the record from the state with terraform state rm.",
+			state.ID.ValueString(), state.DomainID.ValueString(), organizationDomainsError(err))
+	}
+	for _, rec := range records {
+		if rec.ID == state.ID.ValueString() {
+			return false, notFound.Error()
+		}
+	}
+	return true, ""
 }
 
 func (r *DNSRecordResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
@@ -413,17 +453,23 @@ func normalizeDNSValue(recordType, v string) string {
 }
 
 // relativeDNSName writes a fully qualified name relative to its domain: "@"
-// for the domain itself. Without the domain's name it is left as it is.
+// for the domain itself. A name whose relative form would itself end in the
+// domain stays fully qualified, since the API would read the relative form as
+// fully qualified: in example.com, mail.example.com.example.com would
+// otherwise become mail.example.com, another record. Without the domain's
+// name it is left as it is.
 func relativeDNSName(fqdn, origin string) string {
-	switch {
-	case origin == "":
+	if origin == "" {
 		return fqdn
-	case fqdn == origin:
-		return "@"
-	case strings.HasSuffix(fqdn, "."+origin):
-		return strings.TrimSuffix(fqdn, "."+origin)
 	}
-	return fqdn
+	if fqdn == origin {
+		return "@"
+	}
+	rel, ok := strings.CutSuffix(fqdn, "."+origin)
+	if !ok || rel == origin || strings.HasSuffix(rel, "."+origin) {
+		return fqdn
+	}
+	return rel
 }
 
 // parseSRVValue splits an SRV value as the API reports it, "weight port

@@ -180,6 +180,18 @@ func withoutSharedIDs(clusters []client.DatabaseClusterData) []client.DatabaseCl
 	return out
 }
 
+// testRecordName is a DNS record's name relative to the test domain, which
+// is what has to start with the test prefix for the record to be swept. It
+// is empty for the domain itself and for a name outside it, which are never
+// swept.
+func testRecordName(fqdn, domain string) string {
+	rel, _ := strings.CutSuffix(fqdn, "."+domain)
+	if rel == fqdn {
+		return ""
+	}
+	return rel
+}
+
 func init() {
 	ctx := context.Background()
 
@@ -348,16 +360,24 @@ func init() {
 				func(s client.SecretData) error { return c.DeleteSecret(ctx, s.ID) })
 		},
 	})
-	// DNS records sit on the organization's domains, which may serve live
-	// sites; only records whose name starts with the prefix are deleted.
-	// Without access to the domains (a 404 for an organization that can't
-	// manage them through the API, a 403 for a token without the
-	// permission) the tests could not have added records either.
+	// DNS records are swept only from the test domain, the one domain the
+	// tests add records to, since the organization's other domains may
+	// serve live sites. A record is swept when its name relative to that
+	// domain starts with the prefix; the domain's own records never are,
+	// even on a domain whose name starts with the prefix. Without access to
+	// the domains (a 404 for an organization that can't manage them through
+	// the API, a 403 for a token without the permission) the tests could
+	// not have added records either.
 	resource.AddTestSweepers("laravel_cloud_dns_record", &resource.Sweeper{
 		Name: "laravel_cloud_dns_record",
 		F: func(string) error {
+			domain := strings.ToLower(os.Getenv("LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN"))
+			if domain == "" {
+				log.Printf("[INFO] not sweeping DNS records: LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN is not set")
+				return nil
+			}
 			c := testAccClient()
-			domains, err := c.ListOrganizationDomains(ctx, nil)
+			domains, err := c.ListOrganizationDomains(ctx, map[string]string{"name": domain})
 			if client.IsNotFound(err) || client.IsForbidden(err) {
 				log.Printf("[WARN] not sweeping DNS records: the organization's domains can't be listed: %v", err)
 				return nil
@@ -365,20 +385,17 @@ func init() {
 			if err != nil {
 				return err
 			}
-			var errs []string
 			for _, d := range domains {
+				if d.Attributes.Name != domain {
+					continue
+				}
 				records, err := c.ListDNSRecords(ctx, d.ID)
-				if err == nil {
-					err = sweepEach(records,
-						func(r client.DNSRecordData) string { return r.Attributes.Name },
-						func(r client.DNSRecordData) error { return c.DeleteDNSRecord(ctx, d.ID, r.ID) })
-				}
 				if err != nil {
-					errs = append(errs, fmt.Sprintf("%s: %v", d.Attributes.Name, err))
+					return err
 				}
-			}
-			if len(errs) > 0 {
-				return fmt.Errorf("%s", strings.Join(errs, "\n"))
+				return sweepEach(records,
+					func(r client.DNSRecordData) string { return testRecordName(r.Attributes.Name, domain) },
+					func(r client.DNSRecordData) error { return c.DeleteDNSRecord(ctx, d.ID, r.ID) })
 			}
 			return nil
 		},

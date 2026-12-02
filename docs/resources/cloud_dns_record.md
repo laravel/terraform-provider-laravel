@@ -75,7 +75,7 @@ resource "laravel_cloud_dns_record" "letsencrypt" {
 ### Required
 
 - `domain_id` (String) ID of the domain the record belongs to, such as one from `laravel_cloud_organization_domains`. Changing it replaces the record.
-- `name` (String) Record name: `@` for the domain itself, a name relative to the domain such as `www` or `_dmarc`, or a fully qualified name such as `www.example.com`. A trailing dot marks a name absolute. Laravel Cloud stores it lowercase and fully qualified, as `fqdn` shows, and another way of writing the same name is not a change. An imported record's name is relative to the domain.
+- `name` (String) Record name: `@` for the domain itself, a name relative to the domain such as `www` or `_dmarc`, or a fully qualified name such as `www.example.com`. A trailing dot marks a name absolute. Laravel Cloud stores it lowercase and fully qualified, as `fqdn` shows, and another way of writing the same name is not a change. An imported record's name is relative to the domain, unless that would read as fully qualified (as `mail.example.com.example.com` would in `example.com`).
 - `type` (String) Record type: `A`, `AAAA`, `CNAME`, `TXT`, `MX`, `SRV` or `CAA`.
 - `value` (String) Record value: an IPv4 address for `A`, an IPv6 address for `AAAA`, a hostname for `CNAME` and `MX`, and text for `TXT`. For `SRV` it is the target hostname, with `weight` and `port` set on their own; for `CAA` it is the value without quotes, such as `letsencrypt.org`, with `tag` and `flags` set on their own. Laravel Cloud lowercases hostnames and IPv6 addresses and drops a hostname's trailing dot; a value it stores that way is not a change.
 

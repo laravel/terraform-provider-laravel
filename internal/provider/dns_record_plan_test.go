@@ -331,6 +331,15 @@ resource "laravel_cloud_dns_record" "alias" {
 				Config:      providerCfg(baseURL) + record("other", "other", "A", "192.0.2.2", "orgdom-404"),
 				ExpectError: regexp.MustCompile(`domain\s+management\s+through\s+the\s+API\s+is\s+not\s+available`),
 			},
+			{
+				// Reachable again, so the records can be destroyed.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.orgDomains.unavailable = false
+				},
+				Config: providerCfg(baseURL) + record("app", "app", "A", "192.0.2.1", fakeOrgDomainID),
+			},
 		},
 	})
 }
@@ -416,5 +425,127 @@ resource "laravel_cloud_dns_record" "shop" {
 				return nil
 			},
 		}},
+	})
+}
+
+// TestDNSRecordUnknownValuesPlan: an attribute whose value is not known at
+// plan time is checked once it is. One that turns out null for a type that
+// doesn't take it applies; one that turns out set fails before anything is
+// sent.
+func TestDNSRecordUnknownValuesPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	config := func(extra string) string {
+		return providerCfg(baseURL) + `
+resource "laravel_cloud_dns_record" "anchor" {
+  domain_id = "` + fakeOrgDomainID + `"
+  type      = "TXT"
+  name      = "anchor"
+  value     = "x"
+}
+
+resource "laravel_cloud_dns_record" "a" {
+  domain_id = "` + fakeOrgDomainID + `"
+  type      = "A"
+  name      = "a"
+  value     = "192.0.2.1"
+  weight    = laravel_cloud_dns_record.anchor.id == "" ? 1 : null
+}
+` + extra
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config(""),
+				Check:  resource.TestCheckNoResourceAttr("laravel_cloud_dns_record.a", "weight"),
+			},
+			{
+				// b's weight depends on a record this apply creates, so it is
+				// unknown when the plan is validated and known only at apply.
+				Config: config(`
+resource "laravel_cloud_dns_record" "anchor2" {
+  domain_id = "` + fakeOrgDomainID + `"
+  type      = "TXT"
+  name      = "anchor2"
+  value     = "x"
+}
+
+resource "laravel_cloud_dns_record" "b" {
+  domain_id = "` + fakeOrgDomainID + `"
+  type      = "A"
+  name      = "b"
+  value     = "192.0.2.2"
+  weight    = laravel_cloud_dns_record.anchor2.id != "" ? 1 : null
+}
+`),
+				ExpectError: regexp.MustCompile(`weight is only for SRV records`),
+			},
+			{
+				Config: config(""),
+				Check: func(*terraform.State) error {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for _, w := range f.orgDomains.writes {
+						if w.body["name"] == "b" {
+							return fmt.Errorf("b was sent: %v", w.body)
+						}
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// TestDNSRecordUnreachableDomainPlan: a 404 is not taken to mean a record is
+// gone unless its domain's records, listed, leave it out. A refresh while the
+// domain can't be reached fails and keeps the record, and so does a delete
+// answered 404 for a record that is still listed.
+func TestDNSRecordUnreachableDomainPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	config := providerCfg(baseURL) + `
+resource "laravel_cloud_dns_record" "r" {
+  domain_id = "` + fakeOrgDomainID + `"
+  type      = "TXT"
+  name      = "r"
+  value     = "x"
+}
+`
+	records := func(want int) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if got := len(f.orgDomains.records); got != want {
+				return fmt.Errorf("the domain has %d records, want %d", got, want)
+			}
+			return nil
+		}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config, Check: records(1)},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.orgDomains.unavailable = true
+				},
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`could\s+not\s+be\s+listed\s+to\s+confirm\s+it\s+is\s+gone`),
+			},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.orgDomains.unavailable = false
+					f.orgDomains.deletesNotFound = 1
+				},
+				Config:      providerCfg(baseURL),
+				ExpectError: regexp.MustCompile(`Error deleting DNS record`),
+			},
+			{Config: providerCfg(baseURL), Check: records(0)},
+		},
 	})
 }

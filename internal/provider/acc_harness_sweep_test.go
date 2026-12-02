@@ -51,3 +51,24 @@ func TestParseTestAccPrefix(t *testing.T) {
 		}
 	}
 }
+
+// TestTestRecordName: a DNS record is swept by its name relative to the test
+// domain, so the domain's own records are never swept, even when the domain's
+// name starts with the prefix.
+func TestTestRecordName(t *testing.T) {
+	domain := testAccPrefix + "zone.dev"
+	for _, tc := range []struct{ fqdn, want string }{
+		{testAccPrefix + "abc." + domain, testAccPrefix + "abc"},
+		{"_sip._tcp." + testAccPrefix + "abc." + domain, "_sip._tcp." + testAccPrefix + "abc"},
+		{domain, ""},
+		{testAccPrefix + "abc.other.dev", ""},
+	} {
+		got := testRecordName(tc.fqdn, domain)
+		if got != tc.want {
+			t.Errorf("testRecordName(%q) = %q, want %q", tc.fqdn, got, tc.want)
+		}
+		if isTestName(got) != (tc.want != "" && tc.want[0] != '_') {
+			t.Errorf("%q would be swept: %v", tc.fqdn, isTestName(got))
+		}
+	}
+}
