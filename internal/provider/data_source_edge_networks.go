@@ -66,7 +66,7 @@ func (d *EdgeNetworksDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 			},
 			"edge_networks": schema.ListNestedAttribute{
 				Computed:    true,
-				Description: "Available edge networks.",
+				Description: "Available edge networks, sorted by name and then by ID.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.StringAttribute{
@@ -132,6 +132,7 @@ func (d *EdgeNetworksDataSource) Read(ctx context.Context, req datasource.ReadRe
 		resp.Diagnostics.AddError("Unable to read edge networks", err.Error())
 		return
 	}
+	sortByNameThenID(networks, func(n client.EdgeNetworkData) (string, string) { return n.Attributes.Name, n.ID })
 
 	state.ID = types.StringValue("edge_networks")
 	// An empty result must be an empty list, not a null one: a nil

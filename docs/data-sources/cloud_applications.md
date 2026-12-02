@@ -43,7 +43,7 @@ output "shop_default_environment_id" {
 
 ### Read-Only
 
-- `applications` (Attributes List) Matching applications. (see [below for nested schema](#nestedatt--applications))
+- `applications` (Attributes List) Matching applications, sorted by name and then by ID. (see [below for nested schema](#nestedatt--applications))
 - `id` (String) Placeholder identifier.
 
 <a id="nestedatt--applications"></a>

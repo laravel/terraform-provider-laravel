@@ -124,7 +124,9 @@ func TestCacheTypesDataSourcePlan(t *testing.T) {
 // TestDedicatedClustersDataSourcePlan covers the filters, which the API
 // matches as substrings, and the empty-collection case, which must produce an
 // empty list rather than a null one. A nil Go slice decodes to a null
-// Terraform list, and length()/for_each over null is a hard error.
+// Terraform list, and length()/for_each over null is a hard error. Both
+// clusters share a name, so the list is in ID order, which is not the order
+// the API returns.
 func TestDedicatedClustersDataSourcePlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	const ds = "data.laravel_cloud_dedicated_clusters"
@@ -142,7 +144,10 @@ data "laravel_cloud_dedicated_clusters" "none" {
 }
 `,
 		[]statecheck.StateCheck{
-			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(2)),
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("cluster-0001")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("cluster-0002")}),
+			})),
 			statecheck.ExpectKnownValue(ds+".databases", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(1)),
 			statecheck.ExpectKnownValue(ds+".databases",
 				tfjsonpath.New("clusters").AtSliceIndex(0).AtMapKey("type"), knownvalue.StringExact("rds-databases")),
@@ -288,6 +293,8 @@ func seedDatabaseCluster(t *testing.T, baseURL string, req client.CreateDatabase
 	return cluster
 }
 
+// TestEdgeNetworksDataSourcePlan covers the filters and the list sorted by
+// name, which is not the order the API returns.
 func TestEdgeNetworksDataSourcePlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	const ds = "data.laravel_cloud_edge_networks"
@@ -304,9 +311,14 @@ data "laravel_cloud_edge_networks" "none" {
 }
 `,
 		[]statecheck.StateCheck{
-			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("edge_networks"), knownvalue.ListSizeExact(2)),
-			statecheck.ExpectKnownValue(ds+".all",
-				tfjsonpath.New("edge_networks").AtSliceIndex(0).AtMapKey("tenancy_type"), knownvalue.StringExact("shared")),
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("edge_networks"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"name": knownvalue.StringExact("Laravel Cloud shared zone"), "tenancy_type": knownvalue.StringExact("shared"),
+				}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"name": knownvalue.StringExact("acme-demo.cloud"), "tenancy_type": knownvalue.StringExact("dedicated"),
+				}),
+			})),
 			statecheck.ExpectKnownValue(ds+".demo", tfjsonpath.New("edge_networks"), knownvalue.ListSizeExact(1)),
 			statecheck.ExpectKnownValue(ds+".demo",
 				tfjsonpath.New("edge_networks").AtSliceIndex(0).AtMapKey("id"), knownvalue.StringExact("edgenet-0002")),
@@ -314,9 +326,10 @@ data "laravel_cloud_edge_networks" "none" {
 		})
 }
 
-// TestApplicationsDataSourcePlan covers the name, region and slug filters, and
+// TestApplicationsDataSourcePlan covers the name, region and slug filters,
 // default_environment_id, which the list reports only when it asks for the
-// defaultEnvironment relationship.
+// defaultEnvironment relationship, and the list sorted by name, which is not
+// the order the API returns.
 func TestApplicationsDataSourcePlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	shop := seedApplication(t, baseURL, "shop", "us-east-2")
@@ -345,7 +358,11 @@ data "laravel_cloud_applications" "none" {
 }
 `,
 		[]statecheck.StateCheck{
-			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("applications"), knownvalue.ListSizeExact(3)),
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("applications"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-admin")}),
+			})),
 			statecheck.ExpectKnownValue(ds+".shops", tfjsonpath.New("applications"), knownvalue.ListSizeExact(2)),
 			statecheck.ExpectKnownValue(ds+".shop", tfjsonpath.New("applications"), knownvalue.ListExact([]knownvalue.Check{
 				knownvalue.ObjectExact(map[string]knownvalue.Check{
@@ -371,15 +388,19 @@ data "laravel_cloud_applications" "none" {
 }
 
 // TestEnvironmentsDataSourcePlan covers listing one application's
-// environments, and the name, slug and status filters.
+// environments, the name, slug and status filters, and the list sorted by
+// name, which is not the order the API returns.
 func TestEnvironmentsDataSourcePlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	shop := seedApplication(t, baseURL, "shop", "us-east-2")
 	seedApplication(t, baseURL, "blog", "us-east-2")
-	staging, err := client.NewClient("test-token", client.WithBaseURL(baseURL)).
-		CreateEnvironment(t.Context(), shop.ID, client.CreateEnvironmentRequest{Name: "staging", Branch: "develop"})
+	c := client.NewClient("test-token", client.WithBaseURL(baseURL))
+	staging, err := c.CreateEnvironment(t.Context(), shop.ID, client.CreateEnvironmentRequest{Name: "staging", Branch: "develop"})
 	if err != nil {
 		t.Fatalf("creating the staging environment: %v", err)
+	}
+	if _, err := c.CreateEnvironment(t.Context(), shop.ID, client.CreateEnvironmentRequest{Name: "demo", Branch: "demo"}); err != nil {
+		t.Fatalf("creating the demo environment: %v", err)
 	}
 
 	const ds = "data.laravel_cloud_environments"
@@ -407,7 +428,11 @@ data "laravel_cloud_environments" "none" {
 		[]statecheck.StateCheck{
 			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("id"), knownvalue.StringExact(shop.ID)),
 			// The other application's production environment is not listed.
-			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("environments"), knownvalue.ListSizeExact(2)),
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("environments"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("demo")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("production")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("staging")}),
+			})),
 			statecheck.ExpectKnownValue(ds+".staging", tfjsonpath.New("environments"), knownvalue.ListExact([]knownvalue.Check{
 				knownvalue.ObjectExact(map[string]knownvalue.Check{
 					"id":                  knownvalue.StringExact(staging.ID),

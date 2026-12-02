@@ -65,7 +65,7 @@ func (d *DedicatedClustersDataSource) Schema(_ context.Context, _ datasource.Sch
 			},
 			"clusters": schema.ListNestedAttribute{
 				Computed:    true,
-				Description: "Available dedicated clusters.",
+				Description: "Available dedicated clusters, sorted by name and then by ID.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.StringAttribute{
@@ -131,6 +131,7 @@ func (d *DedicatedClustersDataSource) Read(ctx context.Context, req datasource.R
 		resp.Diagnostics.AddError("Unable to read dedicated clusters", err.Error())
 		return
 	}
+	sortByNameThenID(clusters, func(c client.DedicatedClusterData) (string, string) { return c.Attributes.Name, c.ID })
 
 	state.ID = types.StringValue("dedicated_clusters")
 	// An empty result must be an empty list, not a null one: a nil

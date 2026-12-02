@@ -77,7 +77,7 @@ func (d *EnvironmentsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 			},
 			"environments": schema.ListNestedAttribute{
 				Computed:    true,
-				Description: "Matching environments.",
+				Description: "Matching environments, sorted by name and then by ID.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"id": schema.StringAttribute{
@@ -170,6 +170,7 @@ func (d *EnvironmentsDataSource) Read(ctx context.Context, req datasource.ReadRe
 		resp.Diagnostics.AddError("Unable to read environments", err.Error())
 		return
 	}
+	sortByNameThenID(envs, func(e client.EnvironmentData) (string, string) { return e.Attributes.Name, e.ID })
 
 	state.ID = state.ApplicationID
 	// An empty result must be an empty list, not a null one: a nil

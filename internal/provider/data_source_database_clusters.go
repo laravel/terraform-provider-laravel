@@ -3,7 +3,6 @@ package provider
 import (
 	"context"
 	"fmt"
-	"sort"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
@@ -161,11 +160,7 @@ func (d *DatabaseClustersDataSource) Read(ctx context.Context, req datasource.Re
 		resp.Diagnostics.AddError("Unable to read database clusters", err.Error())
 		return
 	}
-	// The API does not order the list, so it is sorted here to keep the
-	// list, and any index into it, stable between reads.
-	sort.SliceStable(clusters, func(i, j int) bool {
-		return clusters[i].Attributes.Name < clusters[j].Attributes.Name
-	})
+	sortByNameThenID(clusters, func(c client.DatabaseClusterData) (string, string) { return c.Attributes.Name, c.ID })
 
 	filtered := false
 	for _, v := range filters {
