@@ -1,0 +1,458 @@
+package provider
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/laravel/terraform-provider-laravel/internal/client"
+)
+
+var (
+	_ resource.Resource                   = &DNSRecordResource{}
+	_ resource.ResourceWithImportState    = &DNSRecordResource{}
+	_ resource.ResourceWithValidateConfig = &DNSRecordResource{}
+)
+
+// defaultDNSRecordTTL is the TTL Laravel Cloud gives a record that has none.
+const defaultDNSRecordTTL = 300
+
+type DNSRecordResource struct {
+	client *client.Client
+}
+
+type DNSRecordResourceModel struct {
+	ID       types.String `tfsdk:"id"`
+	DomainID types.String `tfsdk:"domain_id"`
+	Type     types.String `tfsdk:"type"`
+	Name     types.String `tfsdk:"name"`
+	Value    types.String `tfsdk:"value"`
+	TTL      types.Int64  `tfsdk:"ttl"`
+	Priority types.Int64  `tfsdk:"priority"`
+	Weight   types.Int64  `tfsdk:"weight"`
+	Port     types.Int64  `tfsdk:"port"`
+	Tag      types.String `tfsdk:"tag"`
+	Flags    types.Int64  `tfsdk:"flags"`
+	FQDN     types.String `tfsdk:"fqdn"`
+}
+
+func NewDNSRecordResource() resource.Resource {
+	return &DNSRecordResource{}
+}
+
+func (r *DNSRecordResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
+	resp.TypeName = req.ProviderTypeName + "_cloud_dns_record"
+}
+
+func (r *DNSRecordResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	port := []validator.Int64{int64validator.Between(0, 65535)}
+	resp.Schema = schema.Schema{
+		Description: "Manages a DNS record on a domain whose DNS Laravel Cloud hosts, such as a domain bought through " +
+			"Laravel Cloud. Laravel Cloud publishes the record to the domain's zone in the background, so it can take " +
+			"a moment to resolve. A record cannot clash with the records Laravel Cloud publishes for the environment " +
+			"hostnames connected to the domain, and a CNAME record cannot share its name with another record. NS and " +
+			"SOA records are managed by Laravel Cloud.",
+		Attributes: map[string]schema.Attribute{
+			"id": schema.StringAttribute{
+				Computed:    true,
+				Description: "DNS record ID.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"domain_id": schema.StringAttribute{
+				Required: true,
+				Description: "ID of the domain the record belongs to, such as one from " +
+					"`laravel_cloud_organization_domains`. Changing it replaces the record.",
+				PlanModifiers: []planmodifier.String{
+					stringplanmodifier.RequiresReplace(),
+				},
+			},
+			"type": schema.StringAttribute{
+				Required:    true,
+				Description: "Record type: `A`, `AAAA`, `CNAME`, `TXT`, `MX`, `SRV` or `CAA`.",
+				Validators: []validator.String{
+					stringvalidator.OneOf("A", "AAAA", "CNAME", "TXT", "MX", "SRV", "CAA"),
+				},
+			},
+			"name": schema.StringAttribute{
+				Required: true,
+				Description: "Record name: `@` for the domain itself, a name relative to the domain such as `www` or " +
+					"`_dmarc`, or a fully qualified name such as `www.example.com`. A trailing dot marks a name " +
+					"absolute. Laravel Cloud stores it lowercase and fully qualified, as `fqdn` shows, and another way " +
+					"of writing the same name is not a change. An imported record's name is relative to the domain.",
+				Validators: []validator.String{
+					stringvalidator.LengthBetween(1, 253),
+				},
+			},
+			"value": schema.StringAttribute{
+				Required: true,
+				Description: "Record value: an IPv4 address for `A`, an IPv6 address for `AAAA`, a hostname for " +
+					"`CNAME` and `MX`, and text for `TXT`. For `SRV` it is the target hostname, with `weight` and " +
+					"`port` set on their own; for `CAA` it is the value without quotes, such as `letsencrypt.org`, " +
+					"with `tag` and `flags` set on their own. Laravel Cloud lowercases hostnames and IPv6 addresses " +
+					"and drops a hostname's trailing dot; a value it stores that way is not a change.",
+				Validators: []validator.String{
+					stringvalidator.LengthBetween(1, 4000),
+				},
+			},
+			"ttl": schema.Int64Attribute{
+				Optional:    true,
+				Computed:    true,
+				Default:     int64default.StaticInt64(defaultDNSRecordTTL),
+				Description: "Time to live in seconds. Defaults to `300`.",
+				Validators: []validator.Int64{
+					int64validator.Between(0, 2147483647),
+				},
+			},
+			"priority": schema.Int64Attribute{
+				Optional:    true,
+				Description: "Priority, 0 to 65535. Required for `MX` and `SRV` records, and not allowed for other types.",
+				Validators:  port,
+			},
+			"weight": schema.Int64Attribute{
+				Optional:    true,
+				Description: "Weight of an `SRV` record, 0 to 65535. Required for `SRV` records, and not allowed for other types.",
+				Validators:  port,
+			},
+			"port": schema.Int64Attribute{
+				Optional:    true,
+				Description: "Port of an `SRV` record, 0 to 65535. Required for `SRV` records, and not allowed for other types.",
+				Validators:  port,
+			},
+			"tag": schema.StringAttribute{
+				Optional: true,
+				Description: "Tag of a `CAA` record: `issue`, `issuewild` or `iodef`. Required for `CAA` records, and " +
+					"not allowed for other types.",
+				Validators: []validator.String{
+					stringvalidator.OneOf("issue", "issuewild", "iodef"),
+				},
+			},
+			"flags": schema.Int64Attribute{
+				Optional: true,
+				Description: "Flags of a `CAA` record: `0`, or `128` for critical. Leaving it unset means `0`. Not " +
+					"allowed for other types.",
+				Validators: []validator.Int64{
+					int64validator.OneOf(0, 128),
+				},
+			},
+			"fqdn": schema.StringAttribute{
+				Computed:    true,
+				Description: "The record's fully qualified name, lowercase and without a trailing dot.",
+				PlanModifiers: []planmodifier.String{
+					followsAttributes{"name", "domain_id"},
+				},
+			},
+		},
+	}
+}
+
+func (r *DNSRecordResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
+	if req.ProviderData == nil {
+		return
+	}
+	c, ok := req.ProviderData.(*client.Client)
+	if !ok {
+		resp.Diagnostics.AddError("Unexpected resource configure type", fmt.Sprintf("Expected *client.Client, got: %T", req.ProviderData))
+		return
+	}
+	r.client = c
+}
+
+// ValidateConfig checks the attributes that only some record types take, so
+// a record the API would refuse fails the plan instead of the apply.
+func (r *DNSRecordResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var m DNSRecordResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)
+	if resp.Diagnostics.HasError() || !isSet(m.Type) {
+		return
+	}
+	recordType := m.Type.ValueString()
+
+	// takes reports whether this record's type takes the attribute, and
+	// refuses the attribute when it does not.
+	takes := func(attr string, v interface{ IsNull() bool }, recordTypes ...string) bool {
+		if slices.Contains(recordTypes, recordType) {
+			return true
+		}
+		if !v.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root(attr), "Unexpected "+attr,
+				fmt.Sprintf("%s is only for %s records, and this is a %s record.", attr, strings.Join(recordTypes, " and "), recordType))
+		}
+		return false
+	}
+	need := func(attr string, v interface{ IsNull() bool }) {
+		if v.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root(attr), "Missing "+attr,
+				fmt.Sprintf("A %s record needs %s.", recordType, attr))
+		}
+	}
+	if takes("priority", m.Priority, "MX", "SRV") {
+		need("priority", m.Priority)
+	}
+	if takes("weight", m.Weight, "SRV") {
+		need("weight", m.Weight)
+	}
+	if takes("port", m.Port, "SRV") {
+		need("port", m.Port)
+	}
+	if takes("tag", m.Tag, "CAA") {
+		need("tag", m.Tag)
+	}
+	takes("flags", m.Flags, "CAA")
+
+	if !isSet(m.Value) {
+		return
+	}
+	value := strings.TrimSpace(m.Value.ValueString())
+	switch recordType {
+	case "A":
+		if addr, err := netip.ParseAddr(value); err != nil || !addr.Is4() {
+			resp.Diagnostics.AddAttributeError(path.Root("value"), "Invalid IPv4 address",
+				fmt.Sprintf("The value of an A record must be an IPv4 address, such as 192.0.2.1, got %q.", value))
+		}
+	case "AAAA":
+		if addr, err := netip.ParseAddr(value); err != nil || !addr.Is6() || addr.Zone() != "" {
+			resp.Diagnostics.AddAttributeError(path.Root("value"), "Invalid IPv6 address",
+				fmt.Sprintf("The value of an AAAA record must be an IPv6 address, such as 2001:db8::1, got %q.", value))
+		}
+	case "CAA":
+		if strings.Contains(value, `"`) {
+			resp.Diagnostics.AddAttributeError(path.Root("value"), "Invalid CAA value",
+				"The value of a CAA record is written without quotes, such as letsencrypt.org; Laravel Cloud adds them.")
+		}
+	}
+}
+
+func (r *DNSRecordResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
+	var plan DNSRecordResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	rec, err := r.client.CreateDNSRecord(ctx, plan.DomainID.ValueString(), plan.request())
+	if err != nil {
+		resp.Diagnostics.AddError("Error creating DNS record", organizationDomainsError(err))
+		return
+	}
+	// The API stored the record as it was sent, written its own way, so the
+	// configuration's way of writing it is kept.
+	plan.ID = types.StringValue(rec.ID)
+	plan.FQDN = types.StringValue(rec.Attributes.Name)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+func (r *DNSRecordResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
+	var state DNSRecordResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	rec, err := r.client.GetDNSRecord(ctx, state.DomainID.ValueString(), state.ID.ValueString())
+	if err != nil {
+		if client.IsNotFound(err) {
+			resp.State.RemoveResource(ctx)
+			return
+		}
+		resp.Diagnostics.AddError("Error reading DNS record", err.Error())
+		return
+	}
+
+	// An imported record has no name yet: it is written relative to the
+	// domain, which takes the domain's name.
+	origin := ""
+	if state.Name.IsNull() {
+		domain, err := r.client.GetOrganizationDomain(ctx, state.DomainID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading the DNS record's domain", organizationDomainsError(err))
+			return
+		}
+		origin = domain.Attributes.Name
+	}
+
+	setDNSRecordFromAPI(&state, rec, origin)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+func (r *DNSRecordResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	var plan, state DNSRecordResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	// The update replaces the whole record, so every field is sent.
+	rec, err := r.client.UpdateDNSRecord(ctx, state.DomainID.ValueString(), state.ID.ValueString(), plan.request())
+	if err != nil {
+		resp.Diagnostics.AddError("Error updating DNS record", organizationDomainsError(err))
+		return
+	}
+	plan.ID = state.ID
+	plan.FQDN = types.StringValue(rec.Attributes.Name)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+func (r *DNSRecordResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
+	var state DNSRecordResourceModel
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	err := r.client.DeleteDNSRecord(ctx, state.DomainID.ValueString(), state.ID.ValueString())
+	if err != nil && !client.IsNotFound(err) {
+		resp.Diagnostics.AddError("Error deleting DNS record", err.Error())
+	}
+}
+
+func (r *DNSRecordResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	domainID, id, ok := strings.Cut(req.ID, ":")
+	if !ok || domainID == "" || id == "" || strings.Contains(id, ":") {
+		resp.Diagnostics.AddError(
+			"Invalid import ID",
+			fmt.Sprintf("Expected import ID in the form \"domain_id:record_id\", such as \"orgdom-...:dnsrec-...\", got %q.", req.ID),
+		)
+		return
+	}
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("domain_id"), domainID)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+}
+
+// request is the record as the API takes it.
+func (m DNSRecordResourceModel) request() client.DNSRecordRequest {
+	return client.DNSRecordRequest{
+		Type:     m.Type.ValueString(),
+		Name:     m.Name.ValueString(),
+		Value:    m.Value.ValueString(),
+		TTL:      m.TTL.ValueInt64Pointer(),
+		Priority: m.Priority.ValueInt64Pointer(),
+		Weight:   m.Weight.ValueInt64Pointer(),
+		Port:     m.Port.ValueInt64Pointer(),
+		Tag:      m.Tag.ValueStringPointer(),
+		Flags:    m.Flags.ValueInt64Pointer(),
+	}
+}
+
+// setDNSRecordFromAPI copies the record the API reports into the model. The
+// model's name and value are kept while they still mean what the API reports,
+// since the API stores both its own way. origin is the domain's name, needed
+// only when the model has no name yet.
+func setDNSRecordFromAPI(m *DNSRecordResourceModel, rec *client.DNSRecordData, origin string) {
+	a := rec.Attributes
+	m.Type = types.StringValue(a.Type)
+
+	switch {
+	case m.Name.IsNull() || m.Name.IsUnknown():
+		m.Name = types.StringValue(relativeDNSName(a.Name, origin))
+	case m.FQDN.ValueString() != a.Name:
+		// Renamed outside Terraform.
+		m.Name = types.StringValue(a.Name)
+	}
+	m.FQDN = types.StringValue(a.Name)
+
+	ttl := int64(defaultDNSRecordTTL)
+	if a.TTL != nil {
+		ttl = *a.TTL
+	}
+	m.TTL = types.Int64Value(ttl)
+	m.Priority = types.Int64PointerValue(a.Priority)
+
+	value := a.Value
+	weight, port, tag, flags := types.Int64Null(), types.Int64Null(), types.StringNull(), types.Int64Null()
+	switch a.Type {
+	case "SRV":
+		if w, p, target, ok := parseSRVValue(a.Value); ok {
+			weight, port, value = types.Int64Value(w), types.Int64Value(p), target
+		}
+	case "CAA":
+		if f, t, v, ok := parseCAAValue(a.Value); ok {
+			tag, value = types.StringValue(t), v
+			// Unset flags mean 0.
+			if !m.Flags.IsNull() || f != 0 {
+				flags = types.Int64Value(f)
+			}
+		}
+	}
+	m.Weight, m.Port, m.Tag, m.Flags = weight, port, tag, flags
+
+	if !isSet(m.Value) || normalizeDNSValue(a.Type, m.Value.ValueString()) != value {
+		m.Value = types.StringValue(value)
+	}
+}
+
+// normalizeDNSValue writes a value the way the API stores it: trimmed, with
+// hostnames lowercased and without a trailing dot, and IPv6 addresses
+// lowercased. For SRV and CAA records it is the value without the fields set
+// on their own.
+func normalizeDNSValue(recordType, v string) string {
+	v = strings.TrimSpace(v)
+	switch recordType {
+	case "CNAME", "MX", "SRV":
+		return strings.TrimRight(strings.ToLower(v), ".")
+	case "AAAA":
+		return strings.ToLower(v)
+	}
+	return v
+}
+
+// relativeDNSName writes a fully qualified name relative to its domain: "@"
+// for the domain itself. Without the domain's name it is left as it is.
+func relativeDNSName(fqdn, origin string) string {
+	switch {
+	case origin == "":
+		return fqdn
+	case fqdn == origin:
+		return "@"
+	case strings.HasSuffix(fqdn, "."+origin):
+		return strings.TrimSuffix(fqdn, "."+origin)
+	}
+	return fqdn
+}
+
+// parseSRVValue splits an SRV value as the API reports it, "weight port
+// target".
+func parseSRVValue(v string) (weight, port int64, target string, ok bool) {
+	parts := strings.Fields(v)
+	if len(parts) != 3 {
+		return 0, 0, "", false
+	}
+	w, err1 := strconv.ParseInt(parts[0], 10, 64)
+	p, err2 := strconv.ParseInt(parts[1], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, "", false
+	}
+	return w, p, parts[2], true
+}
+
+var caaValueRe = regexp.MustCompile(`^(\d+)\s+(\S+)\s+"([^"]*)"$`)
+
+// parseCAAValue splits a CAA value as the API reports it, `flags tag
+// "value"`.
+func parseCAAValue(v string) (flags int64, tag, value string, ok bool) {
+	m := caaValueRe.FindStringSubmatch(v)
+	if m == nil {
+		return 0, "", "", false
+	}
+	f, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, "", "", false
+	}
+	return f, strings.ToLower(m[2]), m[3], true
+}

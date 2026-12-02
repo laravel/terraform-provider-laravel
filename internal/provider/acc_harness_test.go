@@ -348,6 +348,41 @@ func init() {
 				func(s client.SecretData) error { return c.DeleteSecret(ctx, s.ID) })
 		},
 	})
+	// DNS records sit on the organization's domains, which may serve live
+	// sites; only records whose name starts with the prefix are deleted.
+	// Without access to the domains (a 404 for an organization that can't
+	// manage them through the API, a 403 for a token without the
+	// permission) the tests could not have added records either.
+	resource.AddTestSweepers("laravel_cloud_dns_record", &resource.Sweeper{
+		Name: "laravel_cloud_dns_record",
+		F: func(string) error {
+			c := testAccClient()
+			domains, err := c.ListOrganizationDomains(ctx, nil)
+			if client.IsNotFound(err) || client.IsForbidden(err) {
+				log.Printf("[WARN] not sweeping DNS records: the organization's domains can't be listed: %v", err)
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			var errs []string
+			for _, d := range domains {
+				records, err := c.ListDNSRecords(ctx, d.ID)
+				if err == nil {
+					err = sweepEach(records,
+						func(r client.DNSRecordData) string { return r.Attributes.Name },
+						func(r client.DNSRecordData) error { return c.DeleteDNSRecord(ctx, d.ID, r.ID) })
+				}
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("%s: %v", d.Attributes.Name, err))
+				}
+			}
+			if len(errs) > 0 {
+				return fmt.Errorf("%s", strings.Join(errs, "\n"))
+			}
+			return nil
+		},
+	})
 	// Edge network rules sit in the rulesets of every dedicated edge
 	// network, which belong to live sites; only prefixed rules are deleted.
 	resource.AddTestSweepers("laravel_cloud_edge_network_rule", &resource.Sweeper{

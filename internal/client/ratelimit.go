@@ -178,6 +178,7 @@ var createRoutes = []string{
 	"POST /caches",
 	"POST /websocket-servers",
 	"POST /secrets",
+	"POST /organization-domains/*/dns-records",
 }
 
 // rateClass reports whether a request counts against Cloud's creation limit,
