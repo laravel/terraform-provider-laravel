@@ -549,3 +549,136 @@ resource "laravel_cloud_dns_record" "r" {
 		},
 	})
 }
+
+// TestDNSRecordUnwritableFlagsPlan: a CAA record imported with flags the API
+// can't write (a zone file may give any from 0 to 255) plans no change once
+// the configuration writes them. Changing it with those flags, or with flags
+// unset, is refused rather than sent; changing it with 0 or 128 applies. A
+// new record with such flags is refused too.
+func TestDNSRecordUnwritableFlagsPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	f.mu.Lock()
+	f.orgDomains.records["dnsrec-901"] = &fakeDNSRecord{
+		domainID: fakeOrgDomainID, typ: "CAA", name: fakeOrgDomainName, value: `129 issue "letsencrypt.org"`,
+	}
+	f.mu.Unlock()
+	const addr = "laravel_cloud_dns_record.caa"
+	config := func(extra string) string {
+		return providerCfg(baseURL) + `
+resource "laravel_cloud_dns_record" "caa" {
+  domain_id = "` + fakeOrgDomainID + `"
+  type      = "CAA"
+  name      = "@"
+  value     = "letsencrypt.org"
+  tag       = "issue"
+  ` + extra + `
+}
+`
+	}
+	writes := func(want int) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if got := len(f.orgDomains.writes); got != want {
+				return fmt.Errorf("%d writes were sent, want %d", got, want)
+			}
+			return nil
+		}
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:             config("flags = 129"),
+				ResourceName:       addr,
+				ImportState:        true,
+				ImportStateId:      fakeOrgDomainID + ":dnsrec-901",
+				ImportStatePersist: true,
+				ImportStateCheck: func(states []*terraform.InstanceState) error {
+					if got := states[0].Attributes["flags"]; got != "129" {
+						return fmt.Errorf("imported flags = %q, want 129", got)
+					}
+					return nil
+				},
+			},
+			{
+				Config:           config("flags = 129"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check:            writes(0),
+			},
+			{
+				Config:      config(""),
+				ExpectError: regexp.MustCompile(`would\s+set\s+them\s+to\s+0`),
+			},
+			{
+				Config:      config("flags = 129\n  ttl = 600"),
+				ExpectError: regexp.MustCompile(`writes\s+CAA\s+flags\s+0\s+or\s+128\s+only`),
+			},
+			{
+				Config: config("flags = 128\n  ttl = 600"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					writes(1),
+					func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						if got := f.orgDomains.records["dnsrec-901"].value; got != `128 issue "letsencrypt.org"` {
+							return fmt.Errorf("stored as %q", got)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				Config: config("flags = 128\n  ttl = 600") + `
+resource "laravel_cloud_dns_record" "new" {
+  domain_id = "` + fakeOrgDomainID + `"
+  type      = "CAA"
+  name      = "new"
+  value     = "letsencrypt.org"
+  tag       = "issue"
+  flags     = 1
+}
+`,
+				ExpectError: regexp.MustCompile(`writes\s+CAA\s+flags\s+0\s+or\s+128\s+only`),
+			},
+		},
+	})
+}
+
+// TestDNSRecordPathIDsPlan: an ID that could change which route a request
+// reaches fails the plan, or the import, before anything is sent.
+func TestDNSRecordPathIDsPlan(t *testing.T) {
+	_, baseURL := newFakeCloud(t)
+	config := providerCfg(baseURL) + `
+resource "laravel_cloud_dns_record" "r" {
+  domain_id = "orgdom-1/../../environments/env-1"
+  type      = "TXT"
+  name      = "r"
+  value     = "x"
+}
+`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      config,
+				PlanOnly:    true,
+				ExpectError: regexp.MustCompile(`is\s+not\s+a\s+valid\s+ID`),
+			},
+			{
+				Config: providerCfg(baseURL) + `
+resource "laravel_cloud_dns_record" "r" {
+  domain_id = "` + fakeOrgDomainID + `"
+  type      = "TXT"
+  name      = "r"
+  value     = "x"
+}
+`,
+				ResourceName:  "laravel_cloud_dns_record.r",
+				ImportState:   true,
+				ImportStateId: fakeOrgDomainID + ":../../../environments/env-1",
+				ExpectError:   regexp.MustCompile(`is\s+not\s+a\s+valid\s+ID`),
+			},
+		},
+	})
+}

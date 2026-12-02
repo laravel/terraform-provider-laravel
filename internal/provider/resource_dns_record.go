@@ -26,6 +26,7 @@ var (
 	_ resource.Resource                   = &DNSRecordResource{}
 	_ resource.ResourceWithImportState    = &DNSRecordResource{}
 	_ resource.ResourceWithValidateConfig = &DNSRecordResource{}
+	_ resource.ResourceWithModifyPlan     = &DNSRecordResource{}
 )
 
 // defaultDNSRecordTTL is the TTL Laravel Cloud gives a record that has none.
@@ -78,6 +79,9 @@ func (r *DNSRecordResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Required: true,
 				Description: "ID of the domain the record belongs to, such as one from " +
 					"`laravel_cloud_organization_domains`. Changing it replaces the record.",
+				Validators: []validator.String{
+					pathIDValidator{},
+				},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},
@@ -93,8 +97,10 @@ func (r *DNSRecordResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				Required: true,
 				Description: "Record name: `@` for the domain itself, a name relative to the domain such as `www` or " +
 					"`_dmarc`, or a fully qualified name such as `www.example.com`. A trailing dot marks a name " +
-					"absolute. Laravel Cloud stores it lowercase and fully qualified, as `fqdn` shows, and another way " +
-					"of writing the same name is not a change. An imported record's name is relative to the domain, " +
+					"absolute. Laravel Cloud stores it lowercase and fully qualified, as `fqdn` shows, while the name keeps " +
+					"the way the configuration writes it, so a refresh shows no change. Rewriting it another way that " +
+					"means the same name updates the record in place, which changes nothing in DNS. An imported " +
+					"record's name is relative to the domain, " +
 					"unless that would read as fully qualified (as `mail.example.com.example.com` would in `example.com`).",
 				Validators: []validator.String{
 					stringvalidator.LengthBetween(1, 253),
@@ -106,16 +112,20 @@ func (r *DNSRecordResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 					"`CNAME` and `MX`, and text for `TXT`. For `SRV` it is the target hostname, with `weight` and " +
 					"`port` set on their own; for `CAA` it is the value without quotes, such as `letsencrypt.org`, " +
 					"with `tag` and `flags` set on their own. Laravel Cloud lowercases hostnames and IPv6 addresses " +
-					"and drops a hostname's trailing dot; a value it stores that way is not a change.",
+					"and drops a hostname's trailing dot, while the value keeps the way the configuration writes it, " +
+					"so a refresh shows no change. Rewriting it another way that means the same value updates the " +
+					"record in place, which changes nothing in DNS.",
 				Validators: []validator.String{
 					stringvalidator.LengthBetween(1, 4000),
 				},
 			},
 			"ttl": schema.Int64Attribute{
-				Optional:    true,
-				Computed:    true,
-				Default:     int64default.StaticInt64(defaultDNSRecordTTL),
-				Description: "Time to live in seconds. Defaults to `300`.",
+				Optional: true,
+				Computed: true,
+				Default:  int64default.StaticInt64(defaultDNSRecordTTL),
+				Description: "Time to live in seconds that the record asks for. Defaults to `300`. Laravel Cloud " +
+					"serves the records that share a name and type as one set, with the lowest TTL among them, so DNS " +
+					"can serve a lower TTL than this.",
 				Validators: []validator.Int64{
 					int64validator.Between(0, 2147483647),
 				},
@@ -146,9 +156,11 @@ func (r *DNSRecordResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"flags": schema.Int64Attribute{
 				Optional: true,
 				Description: "Flags of a `CAA` record: `0`, or `128` for critical. Leaving it unset means `0`. Not " +
-					"allowed for other types.",
+					"allowed for other types. Laravel Cloud's API writes only `0` or `128`, but a record imported " +
+					"from a zone file may have other flags, up to `255`: write them here to keep such a record as it " +
+					"is, and set `0` or `128` to change it.",
 				Validators: []validator.Int64{
-					int64validator.OneOf(0, 128),
+					int64validator.Between(0, 255),
 				},
 			},
 			"fqdn": schema.StringAttribute{
@@ -242,6 +254,42 @@ func (r *DNSRecordResource) ValidateConfig(ctx context.Context, req resource.Val
 			resp.Diagnostics.AddAttributeError(path.Root("value"), "Invalid CAA value",
 				"The value of a CAA record is written without quotes, such as letsencrypt.org; Laravel Cloud adds them.")
 		}
+	}
+}
+
+// ModifyPlan refuses a change that would write CAA flags the API can't. A
+// record imported from a zone file can have any flags from 0 to 255, while
+// the API writes only 0 or 128: such a record can be kept as it is, with its
+// flags written in the configuration, but changing it needs 0 or 128, and
+// leaving flags unset would set them to 0.
+func (r *DNSRecordResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() || !req.State.Raw.IsNull() && req.Plan.Raw.Equal(req.State.Raw) {
+		return
+	}
+	var planned types.Int64
+	var recordType types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("flags"), &planned)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &recordType)...)
+	if resp.Diagnostics.HasError() || recordType.ValueString() != "CAA" {
+		return
+	}
+	if isSet(planned) {
+		if f := planned.ValueInt64(); f != 0 && f != 128 {
+			resp.Diagnostics.AddAttributeError(path.Root("flags"), "CAA flags the API can't write",
+				fmt.Sprintf("Laravel Cloud's API writes CAA flags 0 or 128 only, so a record with flags %d can be "+
+					"kept as it is but not created or changed. Set flags to 0 or 128 to change it.", f))
+		}
+		return
+	}
+	if req.State.Raw.IsNull() || !planned.IsNull() {
+		return
+	}
+	var prior types.Int64
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("flags"), &prior)...)
+	if f := prior.ValueInt64(); isSet(prior) && f != 0 && f != 128 {
+		resp.Diagnostics.AddAttributeError(path.Root("flags"), "CAA flags the API can't write",
+			fmt.Sprintf("This CAA record's flags are %d, and Laravel Cloud's API writes only 0 or 128, so this change "+
+				"would set them to 0. Set flags to %d to keep the record as it is, or to 0 or 128 to change it.", f, f))
 	}
 }
 
@@ -370,6 +418,12 @@ func (r *DNSRecordResource) ImportState(ctx context.Context, req resource.Import
 			fmt.Sprintf("Expected import ID in the form \"domain_id:record_id\", such as \"orgdom-...:dnsrec-...\", got %q.", req.ID),
 		)
 		return
+	}
+	for _, part := range []string{domainID, id} {
+		if err := client.CheckPathID(part); err != nil {
+			resp.Diagnostics.AddError("Invalid import ID", err.Error())
+			return
+		}
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("domain_id"), domainID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
@@ -501,4 +555,25 @@ func parseCAAValue(v string) (flags int64, tag, value string, ok bool) {
 		return 0, "", "", false
 	}
 	return f, strings.ToLower(m[2]), m[3], true
+}
+
+// pathIDValidator checks that an ID can be sent as one segment of a request
+// path, so it can't change which route a request reaches.
+type pathIDValidator struct{}
+
+func (pathIDValidator) Description(context.Context) string {
+	return "must be an ID, without /, \\, ?, #, % or spaces"
+}
+
+func (v pathIDValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (pathIDValidator) ValidateString(_ context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if !isSet(req.ConfigValue) {
+		return
+	}
+	if err := client.CheckPathID(req.ConfigValue.ValueString()); err != nil {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid ID", err.Error())
+	}
 }

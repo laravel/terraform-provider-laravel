@@ -75,17 +75,17 @@ resource "laravel_cloud_dns_record" "letsencrypt" {
 ### Required
 
 - `domain_id` (String) ID of the domain the record belongs to, such as one from `laravel_cloud_organization_domains`. Changing it replaces the record.
-- `name` (String) Record name: `@` for the domain itself, a name relative to the domain such as `www` or `_dmarc`, or a fully qualified name such as `www.example.com`. A trailing dot marks a name absolute. Laravel Cloud stores it lowercase and fully qualified, as `fqdn` shows, and another way of writing the same name is not a change. An imported record's name is relative to the domain, unless that would read as fully qualified (as `mail.example.com.example.com` would in `example.com`).
+- `name` (String) Record name: `@` for the domain itself, a name relative to the domain such as `www` or `_dmarc`, or a fully qualified name such as `www.example.com`. A trailing dot marks a name absolute. Laravel Cloud stores it lowercase and fully qualified, as `fqdn` shows, while the name keeps the way the configuration writes it, so a refresh shows no change. Rewriting it another way that means the same name updates the record in place, which changes nothing in DNS. An imported record's name is relative to the domain, unless that would read as fully qualified (as `mail.example.com.example.com` would in `example.com`).
 - `type` (String) Record type: `A`, `AAAA`, `CNAME`, `TXT`, `MX`, `SRV` or `CAA`.
-- `value` (String) Record value: an IPv4 address for `A`, an IPv6 address for `AAAA`, a hostname for `CNAME` and `MX`, and text for `TXT`. For `SRV` it is the target hostname, with `weight` and `port` set on their own; for `CAA` it is the value without quotes, such as `letsencrypt.org`, with `tag` and `flags` set on their own. Laravel Cloud lowercases hostnames and IPv6 addresses and drops a hostname's trailing dot; a value it stores that way is not a change.
+- `value` (String) Record value: an IPv4 address for `A`, an IPv6 address for `AAAA`, a hostname for `CNAME` and `MX`, and text for `TXT`. For `SRV` it is the target hostname, with `weight` and `port` set on their own; for `CAA` it is the value without quotes, such as `letsencrypt.org`, with `tag` and `flags` set on their own. Laravel Cloud lowercases hostnames and IPv6 addresses and drops a hostname's trailing dot, while the value keeps the way the configuration writes it, so a refresh shows no change. Rewriting it another way that means the same value updates the record in place, which changes nothing in DNS.
 
 ### Optional
 
-- `flags` (Number) Flags of a `CAA` record: `0`, or `128` for critical. Leaving it unset means `0`. Not allowed for other types.
+- `flags` (Number) Flags of a `CAA` record: `0`, or `128` for critical. Leaving it unset means `0`. Not allowed for other types. Laravel Cloud's API writes only `0` or `128`, but a record imported from a zone file may have other flags, up to `255`: write them here to keep such a record as it is, and set `0` or `128` to change it.
 - `port` (Number) Port of an `SRV` record, 0 to 65535. Required for `SRV` records, and not allowed for other types.
 - `priority` (Number) Priority, 0 to 65535. Required for `MX` and `SRV` records, and not allowed for other types.
 - `tag` (String) Tag of a `CAA` record: `issue`, `issuewild` or `iodef`. Required for `CAA` records, and not allowed for other types.
-- `ttl` (Number) Time to live in seconds. Defaults to `300`.
+- `ttl` (Number) Time to live in seconds that the record asks for. Defaults to `300`. Laravel Cloud serves the records that share a name and type as one set, with the lowest TTL among them, so DNS can serve a lower TTL than this.
 - `weight` (Number) Weight of an `SRV` record, 0 to 65535. Required for `SRV` records, and not allowed for other types.
 
 ### Read-Only

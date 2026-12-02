@@ -3,14 +3,35 @@ package client
 import (
 	"context"
 	"fmt"
+	"strings"
+	"unicode"
 )
 
 // Organization domains are the domains whose DNS Laravel Cloud hosts for the
 // organization: bought through Laravel Cloud, or registered elsewhere and
 // pointed at its nameservers. The API reports only apex domains.
 
-func dnsRecordsPath(domainID string) string {
-	return fmt.Sprintf("/organization-domains/%s/dns-records", domainID)
+// CheckPathID returns an error unless id can be one segment of a request
+// path as it is. The client joins IDs into paths without escaping them, and
+// url.JoinPath resolves "." and ".." while the client splits a query string
+// off at "?", so an ID such as "../x" or "x?y" would send the request to
+// another route.
+func CheckPathID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\?#%") ||
+		strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return fmt.Errorf("%q is not a valid ID: an ID can't be empty, \".\" or \"..\", or contain /, \\, ?, #, %% or spaces", id)
+	}
+	return nil
+}
+
+// dnsRecordsPath is the path of a domain's records, or of one of them.
+func dnsRecordsPath(domainID string, recordID ...string) (string, error) {
+	for _, id := range append([]string{domainID}, recordID...) {
+		if err := CheckPathID(id); err != nil {
+			return "", err
+		}
+	}
+	return strings.Join(append([]string{"/organization-domains", domainID, "dns-records"}, recordID...), "/"), nil
 }
 
 // ListOrganizationDomains returns the organization's domains, sorted by name.
@@ -20,6 +41,9 @@ func (c *Client) ListOrganizationDomains(ctx context.Context, filters map[string
 }
 
 func (c *Client) GetOrganizationDomain(ctx context.Context, id string) (*OrganizationDomainData, error) {
+	if err := CheckPathID(id); err != nil {
+		return nil, err
+	}
 	var doc Document[OrganizationDomainData]
 	if err := c.do(ctx, "GET", "/organization-domains/"+id, nil, &doc); err != nil {
 		return nil, err
@@ -31,20 +55,32 @@ func (c *Client) GetOrganizationDomain(ctx context.Context, id string) (*Organiz
 // type. It leaves out the records Laravel Cloud publishes for the environment
 // hostnames connected to the domain.
 func (c *Client) ListDNSRecords(ctx context.Context, domainID string) ([]DNSRecordData, error) {
-	return listAll[DNSRecordData](ctx, c, dnsRecordsPath(domainID))
+	p, err := dnsRecordsPath(domainID)
+	if err != nil {
+		return nil, err
+	}
+	return listAll[DNSRecordData](ctx, c, p)
 }
 
 func (c *Client) GetDNSRecord(ctx context.Context, domainID, id string) (*DNSRecordData, error) {
+	p, err := dnsRecordsPath(domainID, id)
+	if err != nil {
+		return nil, err
+	}
 	var doc Document[DNSRecordData]
-	if err := c.do(ctx, "GET", dnsRecordsPath(domainID)+"/"+id, nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", p, nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) CreateDNSRecord(ctx context.Context, domainID string, req DNSRecordRequest) (*DNSRecordData, error) {
+	p, err := dnsRecordsPath(domainID)
+	if err != nil {
+		return nil, err
+	}
 	var doc Document[DNSRecordData]
-	if err := c.do(ctx, "POST", dnsRecordsPath(domainID), req, &doc); err != nil {
+	if err := c.do(ctx, "POST", p, req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -53,15 +89,23 @@ func (c *Client) CreateDNSRecord(ctx context.Context, domainID string, req DNSRe
 // UpdateDNSRecord replaces the record with the request: fields it leaves out
 // are cleared.
 func (c *Client) UpdateDNSRecord(ctx context.Context, domainID, id string, req DNSRecordRequest) (*DNSRecordData, error) {
+	p, err := dnsRecordsPath(domainID, id)
+	if err != nil {
+		return nil, err
+	}
 	var doc Document[DNSRecordData]
-	if err := c.do(ctx, "PUT", dnsRecordsPath(domainID)+"/"+id, req, &doc); err != nil {
+	if err := c.do(ctx, "PUT", p, req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) DeleteDNSRecord(ctx context.Context, domainID, id string) error {
-	return c.do(ctx, "DELETE", dnsRecordsPath(domainID)+"/"+id, nil, nil)
+	p, err := dnsRecordsPath(domainID, id)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, "DELETE", p, nil, nil)
 }
 
 type OrganizationDomainData struct {
