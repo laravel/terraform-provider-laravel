@@ -9,6 +9,13 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.9.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.8.1...v1.9.0) (2026-12-02)
+
+
+### Features
+
+* add the laravel_cloud_database_clusters data source ([#62](https://github.com/laravel/terraform-provider-laravel/issues/62)) ([2dfa8f9](https://github.com/laravel/terraform-provider-laravel/commit/2dfa8f9094273a67eb9435e05eb87f01535f6ca1))
+
 ## [1.8.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.8.0...v1.8.1) (2026-12-01)
 
 
