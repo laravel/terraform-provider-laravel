@@ -266,7 +266,7 @@ func init() {
 		Dependencies: []string{"laravel_cloud_application"},
 		F: func(string) error {
 			c := testAccClient()
-			clusters, err := c.ListDatabaseClusters(ctx)
+			clusters, err := c.ListDatabaseClusters(ctx, nil)
 			if err != nil {
 				return err
 			}
@@ -309,7 +309,7 @@ func init() {
 		Dependencies: []string{"laravel_cloud_application", "laravel_cloud_database_user"},
 		F: func(string) error {
 			c := testAccClient()
-			clusters, err := c.ListDatabaseClusters(ctx)
+			clusters, err := c.ListDatabaseClusters(ctx, nil)
 			if err != nil {
 				return err
 			}

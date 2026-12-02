@@ -241,6 +241,7 @@ func (p *LaravelCloudProvider) DataSources(_ context.Context) []func() datasourc
 		NewApplicationsDataSource,
 		NewEnvironmentsDataSource,
 		NewDedicatedClustersDataSource,
+		NewDatabaseClustersDataSource,
 		NewInstanceSizesDataSource,
 		NewDatabaseTypesDataSource,
 		NewCacheTypesDataSource,

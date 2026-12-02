@@ -103,8 +103,9 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 		{
 			typeName: clusterType, idPrefix: "cluster",
 			collectionPattern: "/databases/clusters", itemPattern: "/databases/clusters/{id}",
-			patch: true, del: true,
-			seed: seedCluster,
+			list: true, patch: true, del: true,
+			listFilters: []string{"name", "type", "region", "status"},
+			seed:        seedCluster,
 			// The API refuses to shrink storage, which matters once
 			// autoscaling has grown it past the configured value.
 			validatePatch: func(attrs, patch map[string]any) string {
@@ -916,8 +917,6 @@ func seedCluster(body map[string]any, _ string) map[string]any {
 	if t, ok := body["type"].(string); ok {
 		a["type"] = baseDatabaseType(t)
 	}
-	// version is a create-only request field and is not echoed back.
-	delete(a, "version")
 	// The API returns the full effective config, including defaults the caller
 	// never set. Echoing back only what was sent hid a config diff that could
 	// never converge.
