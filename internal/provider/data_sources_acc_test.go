@@ -130,6 +130,62 @@ data "laravel_cloud_edge_networks" "none" {
 	})
 }
 
+// TestAccDatabaseClustersDataSource_filters creates a cluster and finds it by
+// name, type and region. Serverless Postgres is used because it provisions in
+// seconds. The status filter is left to the plan test: the cluster can still
+// be provisioning when the data source reads it.
+func TestAccDatabaseClustersDataSource_filters(t *testing.T) {
+	name := testAccName()
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf(`
+resource "laravel_cloud_database_cluster" "test" {
+  name          = %[1]q
+  type          = "neon_serverless_postgres"
+  version       = "17"
+  region        = "us-east-2"
+  force_destroy = true
+  config = jsonencode({
+    cu_min          = 0.25
+    cu_max          = 0.25
+    suspend_seconds = 300
+    retention_days  = 1
+  })
+}
+
+data "laravel_cloud_database_clusters" "test" {
+  name   = laravel_cloud_database_cluster.test.name
+  type   = "neon"
+  region = "us-east-2"
+}
+
+data "laravel_cloud_database_clusters" "none" {
+  name = "tfacc-no-such-cluster"
+}
+`, name),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.#", "1"),
+					resource.TestCheckResourceAttrPair("data.laravel_cloud_database_clusters.test", "clusters.0.id",
+						"laravel_cloud_database_cluster.test", "id"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.0.name", name),
+					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.0.type", "neon_serverless_postgres"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.0.version", "17"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.0.region", "us-east-2"),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_database_clusters.test", "clusters.0.status"),
+					resource.TestCheckNoResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.0.cluster_id"),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_database_clusters.test", "clusters.0.hostname"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.0.port", "5432"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.none", "clusters.#", "0"),
+				),
+			},
+		},
+	})
+}
+
 // testAccCheckListFiltered checks that every item of a data source's list
 // contains each filter value in the attribute of the same name.
 func testAccCheckListFiltered(addr, list string, filters map[string]string) resource.TestCheckFunc {

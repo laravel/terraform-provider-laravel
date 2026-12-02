@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
+	"strings"
 )
 
 // This file implements a small generic JSON:API store used to mock every
@@ -37,6 +39,14 @@ type crudSpec struct {
 	list  bool // register GET on the collection
 	patch bool // register PATCH on the item
 	del   bool // register DELETE on the item
+
+	// listFilters, if set, are the filter[...] query parameters the list
+	// accepts, matched as substrings of the attribute of the same name. Like
+	// the API, the list refuses any other filter with a 400.
+	listFilters []string
+	// listAlso, if set, returns objects the list reports besides the stored
+	// ones. It runs with the fake's lock held.
+	listAlso func() []listedObject
 
 	// createRespID, if set, overrides the id returned in the POST response while
 	// the object is still stored (and listed) under the generated id. Models an
@@ -282,6 +292,14 @@ func (f *fakeCloud) genDelete(s crudSpec) http.HandlerFunc {
 
 func (f *fakeCloud) genList(s crudSpec) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		filters := map[string]string{}
+		if s.listFilters != nil {
+			var ok bool
+			if filters, ok = listFilters(w, r, s.listFilters); !ok {
+				return
+			}
+		}
+
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
@@ -290,20 +308,50 @@ func (f *fakeCloud) genList(s crudSpec) http.HandlerFunc {
 			parentID = r.PathValue(s.parentWildcard)
 		}
 
-		out := []any{}
+		var ids []string
 		if s.parentWildcard != "" {
-			for _, id := range f.children[s.typeName+":"+parentID] {
-				if attrs, ok := f.objects[s.typeName][id]; ok {
-					out = append(out, f.dataWithParent(s, id, s.withoutCreateOnly(attrs)))
-				}
-			}
+			ids = f.children[s.typeName+":"+parentID]
 		} else {
-			for id, attrs := range f.objects[s.typeName] {
-				out = append(out, f.dataWithParent(s, id, s.withoutCreateOnly(attrs)))
+			for id := range f.objects[s.typeName] {
+				ids = append(ids, id)
+			}
+			sort.Slice(ids, func(i, j int) bool { return fakeSeq(ids[i]) < fakeSeq(ids[j]) })
+		}
+
+		out := []any{}
+		for _, id := range ids {
+			attrs, ok := f.objects[s.typeName][id]
+			if !ok || !matchesFilters(attrs, filters) {
+				continue
+			}
+			out = append(out, f.dataWithParent(s, id, s.withoutCreateOnly(attrs)))
+		}
+		if s.listAlso != nil {
+			for _, o := range s.listAlso() {
+				if matchesFilters(o.attrs, filters) {
+					out = append(out, f.dataWithParent(s, o.id, s.withoutCreateOnly(o.attrs)))
+				}
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": out})
 	}
+}
+
+// listedObject is an object a list reports, under the ID it reports it with.
+type listedObject struct {
+	id    string
+	attrs map[string]any
+}
+
+// matchesFilters reports whether each filtered attribute contains its value.
+func matchesFilters(attrs map[string]any, filters map[string]string) bool {
+	for name, value := range filters {
+		got, _ := attrs[name].(string)
+		if !strings.Contains(got, value) {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------

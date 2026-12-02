@@ -641,10 +641,16 @@ type DatabaseClusterData struct {
 }
 
 type DatabaseClusterAttributes struct {
-	Name       string              `json:"name"`
-	DBType     string              `json:"type"`
-	Status     string              `json:"status"`
-	Region     string              `json:"region"`
+	Name   string `json:"name"`
+	DBType string `json:"type"`
+	// Version is the engine version, such as "8.4". Null when the API does
+	// not report it.
+	Version *string `json:"version"`
+	Status  string  `json:"status"`
+	Region  string  `json:"region"`
+	// ClusterID is the dedicated cluster the database runs on; null on
+	// shared infrastructure.
+	ClusterID  *string             `json:"cluster_id"`
 	Config     map[string]any      `json:"config"`
 	Connection *DatabaseConnection `json:"connection"`
 	CreatedAt  *string             `json:"created_at"`

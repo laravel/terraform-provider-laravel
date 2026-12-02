@@ -5,8 +5,11 @@ import (
 	"fmt"
 )
 
-func (c *Client) ListDatabaseClusters(ctx context.Context) ([]DatabaseClusterData, error) {
-	return listAll[DatabaseClusterData](ctx, c, "/databases/clusters")
+// ListDatabaseClusters returns the organization's database clusters. filters
+// maps "name", "type", "region" and "status" to a value each must contain; the
+// API matches them as substrings, not exactly.
+func (c *Client) ListDatabaseClusters(ctx context.Context, filters map[string]string) ([]DatabaseClusterData, error) {
+	return listAll[DatabaseClusterData](ctx, c, "/databases/clusters"+filterQuery(filters))
 }
 
 func (c *Client) GetDatabaseCluster(ctx context.Context, id string) (*DatabaseClusterData, error) {

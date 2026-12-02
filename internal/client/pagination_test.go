@@ -232,7 +232,7 @@ func TestEveryListMethodPaginates(t *testing.T) {
 		"ListCommands":              func() (int, error) { v, e := c.ListCommands(ctx, "env-1"); return len(v), e },
 		"ListDeployments":           func() (int, error) { v, e := c.ListDeployments(ctx, "env-1"); return len(v), e },
 		"ListDomains":               func() (int, error) { v, e := c.ListDomains(ctx, "env-1"); return len(v), e },
-		"ListDatabaseClusters":      func() (int, error) { v, e := c.ListDatabaseClusters(ctx); return len(v), e },
+		"ListDatabaseClusters":      func() (int, error) { v, e := c.ListDatabaseClusters(ctx, nil); return len(v), e },
 		"ListDatabases":             func() (int, error) { v, e := c.ListDatabases(ctx, "db-1"); return len(v), e },
 		"ListDatabaseSnapshots":     func() (int, error) { v, e := c.ListDatabaseSnapshots(ctx, "db-1"); return len(v), e },
 		"ListDedicatedClusters":     func() (int, error) { v, e := c.ListDedicatedClusters(ctx, nil); return len(v), e },

@@ -150,6 +150,144 @@ data "laravel_cloud_dedicated_clusters" "none" {
 		})
 }
 
+// TestDatabaseClustersDataSourcePlan covers the name, type, region and status
+// filters, a filter that matches nothing, every attribute read back, and the
+// list sorted by name, which is not the order the API returns.
+func TestDatabaseClustersDataSourcePlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	shop := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+		Name: "shop-mysql", Type: "laravel_mysql", Version: "8.4", Region: "us-east-2",
+	})
+	seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+		Name: "shop-postgres", Type: "neon_serverless_postgres", Version: "17", Region: "eu-west-1",
+	})
+	dedicated := "dedicated-1"
+	blog := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+		Name: "blog-mysql", Type: "aws_rds_mysql", Version: "8.0", Region: "us-east-2", ClusterID: &dedicated,
+	})
+	f.mu.Lock()
+	f.objects[clusterType][blog.ID]["status"] = "creating"
+	f.mu.Unlock()
+
+	const ds = "data.laravel_cloud_database_clusters"
+	runDataSourcePlan(t, baseURL, `
+data "laravel_cloud_database_clusters" "all" {}
+
+data "laravel_cloud_database_clusters" "creating" {
+  status = "creating"
+}
+
+data "laravel_cloud_database_clusters" "shops" {
+  name = "shop"
+}
+
+data "laravel_cloud_database_clusters" "shop" {
+  name   = "shop-mysql"
+  region = "us-east-2"
+  status = "available"
+}
+
+data "laravel_cloud_database_clusters" "rds" {
+  type = "rds"
+}
+
+data "laravel_cloud_database_clusters" "none" {
+  region = "ap-southeast-1"
+}
+`,
+		[]statecheck.StateCheck{
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-mysql")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-mysql")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-postgres")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".creating", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-mysql")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".shops", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(2)),
+			statecheck.ExpectKnownValue(ds+".shop", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectExact(map[string]knownvalue.Check{
+					"id":         knownvalue.StringExact(shop.ID),
+					"name":       knownvalue.StringExact("shop-mysql"),
+					"type":       knownvalue.StringExact("laravel_mysql"),
+					"version":    knownvalue.StringExact("8.4"),
+					"status":     knownvalue.StringExact("available"),
+					"region":     knownvalue.StringExact("us-east-2"),
+					"cluster_id": knownvalue.Null(),
+					"hostname":   knownvalue.StringExact("db.test.local"),
+					"port":       knownvalue.Int64Exact(3306),
+					"created_at": knownvalue.Null(),
+				}),
+			})),
+			statecheck.ExpectKnownValue(ds+".rds", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(1)),
+			statecheck.ExpectKnownValue(ds+".rds",
+				tfjsonpath.New("clusters").AtSliceIndex(0).AtMapKey("cluster_id"), knownvalue.StringExact("dedicated-1")),
+			statecheck.ExpectKnownValue(ds+".none", tfjsonpath.New("clusters"), knownvalue.ListSizeExact(0)),
+		})
+}
+
+// TestDatabaseClustersDataSourceSharedIDPlan covers a restored Serverless
+// Postgres cluster, which the API lists under its source's ID. Its id must be
+// null, even when the name filter leaves the source out of the list, so that
+// it cannot be passed on to change the source.
+func TestDatabaseClustersDataSourceSharedIDPlan(t *testing.T) {
+	_, baseURL := newFakeCloud(t)
+	source := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+		Name: "shop-postgres", Type: "neon_serverless_postgres", Version: "17", Region: "us-east-2",
+	})
+	c := client.NewClient("test-token", client.WithBaseURL(baseURL))
+	// A new cluster refuses a restore as busy until it is available.
+	var err error
+	for range clusterCreatingRefusals + 1 {
+		if _, err = c.CreateDatabaseRestore(t.Context(), source.ID, client.CreateDatabaseRestoreRequest{Name: "shop-postgres-restored"}); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatalf("restoring database cluster: %v", err)
+	}
+
+	const ds = "data.laravel_cloud_database_clusters"
+	runDataSourcePlan(t, baseURL, `
+data "laravel_cloud_database_clusters" "restored" {
+  name = "restored"
+}
+
+data "laravel_cloud_database_clusters" "both" {
+  name = "shop-postgres"
+}
+`,
+		[]statecheck.StateCheck{
+			statecheck.ExpectKnownValue(ds+".restored", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id": knownvalue.Null(), "name": knownvalue.StringExact("shop-postgres-restored"),
+				}),
+			})),
+			statecheck.ExpectKnownValue(ds+".both", tfjsonpath.New("clusters"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id": knownvalue.StringExact(source.ID), "name": knownvalue.StringExact("shop-postgres"),
+				}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id": knownvalue.Null(), "name": knownvalue.StringExact("shop-postgres-restored"),
+				}),
+			})),
+		})
+}
+
+// seedDatabaseCluster creates a database cluster in the fake API.
+func seedDatabaseCluster(t *testing.T, baseURL string, req client.CreateDatabaseClusterRequest) *client.DatabaseClusterData {
+	t.Helper()
+	c := client.NewClient("test-token", client.WithBaseURL(baseURL))
+	if req.Config == nil {
+		req.Config = map[string]any{}
+	}
+	cluster, err := c.CreateDatabaseCluster(t.Context(), req)
+	if err != nil {
+		t.Fatalf("creating database cluster %s: %v", req.Name, err)
+	}
+	return cluster
+}
+
 func TestEdgeNetworksDataSourcePlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	const ds = "data.laravel_cloud_edge_networks"
