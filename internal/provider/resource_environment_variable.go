@@ -165,8 +165,18 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 		return
 	}
 
+	// Laravel Cloud stores a ${NAME} reference as written but reports the value
+	// with it resolved. Recording the resolved value showed a change on every
+	// plan, so the value as written stays while it still resolves to what
+	// Laravel Cloud reports. A reference resolves only to a variable defined
+	// above it, and the API lists the variables in that order, so each value is
+	// resolved against the variables listed before it.
 	remote := make(map[string]string, len(*env.Attributes.EnvironmentVariables))
+	keepWritten := make(map[string]bool, len(state.Variables))
 	for _, v := range *env.Attributes.EnvironmentVariables {
+		if prior, ok := state.Variables[v.Key]; ok && !prior.IsNull() && !prior.IsUnknown() {
+			keepWritten[v.Key] = resolveVariableReferences(prior.ValueString(), remote) == v.Value
+		}
 		remote[v.Key] = v.Value
 	}
 
@@ -184,11 +194,7 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 			// external deletion show up as a diff that puts it back.
 			continue
 		}
-		// Laravel Cloud stores a ${NAME} reference as written but reports the
-		// value with it resolved. Recording the resolved value showed a change
-		// on every plan, so the value as written stays while it still resolves
-		// to what Laravel Cloud reports.
-		if !prior.IsNull() && !prior.IsUnknown() && resolveVariableReferences(prior.ValueString(), remote) == value {
+		if keepWritten[key] {
 			refreshed[key] = prior
 			continue
 		}

@@ -202,7 +202,7 @@ func TestEnvironmentVariablesReferencesPlan(t *testing.T) {
     A_CALLBACK_URL           = "$${B_BASE_URL}/callback"
     B_BASE_URL               = "https://$${C_HOST}"
     C_HOST                   = "api.example.com"
-    D_UNDEFINED              = "$${NOT_DEFINED}"
+    D_MIXED                  = "$${NOT_DEFINED}-$${C_HOST}"
     E_LOOP                   = "$${F_LOOP}"
     F_LOOP                   = "$${E_LOOP}"
 %s`, serviceName, extra))
@@ -248,12 +248,12 @@ func TestEnvironmentVariablesReferencesPlan(t *testing.T) {
 					expectResolved(map[string]string{
 						"OTEL_RESOURCE_ATTRIBUTES": "service=checkout,environment=production",
 						"A_CALLBACK_URL":           "https://api.example.com/callback",
-						"D_UNDEFINED":              "${NOT_DEFINED}",
+						"D_MIXED":                  "${NOT_DEFINED}-api.example.com",
 					}),
 					func(*terraform.State) error {
 						f.mu.Lock()
 						defer f.mu.Unlock()
-						want := []string{"APP_ENV", "C_HOST", "B_BASE_URL", "A_CALLBACK_URL", "D_UNDEFINED",
+						want := []string{"APP_ENV", "C_HOST", "B_BASE_URL", "A_CALLBACK_URL", "D_MIXED",
 							"F_LOOP", "E_LOOP", "OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES"}
 						if got := f.varRequests[0]; !slices.Equal(got, want) {
 							return fmt.Errorf("keys sent in order %v, want %v", got, want)
@@ -288,10 +288,12 @@ func TestEnvironmentVariablesReferencesPlan(t *testing.T) {
 			},
 			{
 				// The key a stored reference names is added later, so it lands
-				// below the reference, which stays unresolved, as documented. The
-				// plan after the apply is still empty.
+				// below the reference, which stays unresolved, as documented,
+				// while the reference to C_HOST above it resolves. The plan after
+				// the apply is still empty: resolving against every variable,
+				// not only those above, showed a change on every plan here.
 				Config: config("renamed", `    NOT_DEFINED = "defined now"`),
-				Check:  expectResolved(map[string]string{"D_UNDEFINED": "${NOT_DEFINED}"}),
+				Check:  expectResolved(map[string]string{"D_MIXED": "${NOT_DEFINED}-api.example.com"}),
 			},
 		},
 	})
