@@ -16,12 +16,14 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
 var (
 	_ resource.Resource                   = &EnvironmentVariableResource{}
 	_ resource.ResourceWithValidateConfig = &EnvironmentVariableResource{}
+	_ resource.ResourceWithModifyPlan     = &EnvironmentVariableResource{}
 )
 
 // maxEnvironmentVariables is the most variables Laravel Cloud stores in one
@@ -63,7 +65,10 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 			"which can hold the values of other variables; the plan still shows the change, and the apply writes the configured value again. " +
 			"If the environment defines a variable more than once, which the API's append method allows, " +
 			"a value that references it can show a change on every plan: remove the extra definition. " +
-			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.",
+			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.\n\n" +
+			"The variables are sensitive, so a plan shows only that the map changes. To see which keys it adds, removes or changes, " +
+			"run Terraform with TF_LOG_PROVIDER=DEBUG: the provider logs their names, never their values, " +
+			"and also names the keys a refresh finds changed outside Terraform.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -221,6 +226,9 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 		resp.Diagnostics.AddWarning("Environment variables reference variables defined below them",
 			unresolvedReferencesDetail(state.EnvironmentID.ValueString(), below))
 	}
+
+	logVariableKeyChanges(ctx, tflog.Debug, "Environment variables changed outside Terraform (names only)",
+		state.EnvironmentID.ValueString(), compareVariableKeys(state.Variables, refreshed))
 	state.Variables = refreshed
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -280,6 +288,87 @@ func unresolvedReferencesDetail(envID string, below map[string][]string) string 
 		"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
 		"If a reference is meant to use the variable defined in this environment, build the value in Terraform instead, " +
 		"or remove the referencing key in one apply and add it back in the next, so that it is added below the variables it references."
+}
+
+// ModifyPlan logs the names of the keys an update adds, removes, changes, or
+// only knows during the apply. The variables are sensitive, so the plan shows
+// only that the map changes, not which keys do. Creating and destroying change
+// every key, which the plan already says.
+func (r *EnvironmentVariableResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var envID types.String
+	var prior map[string]types.String
+	var planned types.Map
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("environment_id"), &envID)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("variables"), &prior)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("variables"), &planned)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if planned.IsUnknown() {
+		tflog.Debug(ctx, "Environment variables are only known during the apply, so which keys change is not known yet",
+			map[string]any{"environment_id": envID.ValueString()})
+		return
+	}
+	var next map[string]types.String
+	resp.Diagnostics.Append(planned.ElementsAs(ctx, &next, false)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	logVariableKeyChanges(ctx, tflog.Debug, "Environment variables this plan changes (names only)",
+		envID.ValueString(), compareVariableKeys(prior, next))
+}
+
+// variableKeyChanges names the keys that differ between two sets of
+// variables. It holds names only, because the values are sensitive.
+type variableKeyChanges struct {
+	added, removed, changed, unknown []string
+}
+
+// compareVariableKeys compares next with prior. A key only in next is added,
+// whatever its value; a key in both whose next value is unknown is unknown.
+func compareVariableKeys(prior, next map[string]types.String) variableKeyChanges {
+	var c variableKeyChanges
+	for key, value := range next {
+		before, ok := prior[key]
+		switch {
+		case !ok:
+			c.added = append(c.added, key)
+		case value.IsUnknown():
+			c.unknown = append(c.unknown, key)
+		case !value.Equal(before):
+			c.changed = append(c.changed, key)
+		}
+	}
+	for key := range prior {
+		if _, ok := next[key]; !ok {
+			c.removed = append(c.removed, key)
+		}
+	}
+	for _, keys := range [][]string{c.added, c.removed, c.changed, c.unknown} {
+		sort.Strings(keys)
+	}
+	return c
+}
+
+// logVariableKeyChanges logs the keys in c, if any, with log, which is
+// tflog.Debug outside tests.
+func logVariableKeyChanges(ctx context.Context, log func(context.Context, string, ...map[string]any), msg, envID string, c variableKeyChanges) {
+	fields := map[string]any{}
+	for name, keys := range map[string][]string{
+		"added": c.added, "removed": c.removed, "changed": c.changed, "unknown_until_apply": c.unknown,
+	} {
+		if len(keys) > 0 {
+			fields[name] = keys
+		}
+	}
+	if len(fields) == 0 {
+		return
+	}
+	fields["environment_id"] = envID
+	log(ctx, msg, fields)
 }
 
 func (r *EnvironmentVariableResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
