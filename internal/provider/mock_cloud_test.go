@@ -307,10 +307,24 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 // Application handlers
 // ---------------------------------------------------------------------------
 
+// fakeStarterKits are the starter kits the fake creates applications from.
+// Like the real API, it answers any other value with a 422.
+var fakeStarterKits = map[string]bool{
+	"laravel": true, "laravel-react": true, "laravel-vue": true, "laravel-livewire": true,
+	"laravel-svelte": true, "laravel-rust": true, "laravel-go": true, "nextjs": true, "nuxt": true,
+	"express": true, "go": true, "django": true, "fastapi": true, "rails": true, "astro": true,
+	"agent-kit": true,
+}
+
 func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 	var req client.CreateApplicationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	if req.StarterKit != nil && !fakeStarterKits[*req.StarterKit] {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("The selected starter kit is not available."))
 		return
 	}
 

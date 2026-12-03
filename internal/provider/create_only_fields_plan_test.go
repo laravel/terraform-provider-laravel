@@ -71,36 +71,132 @@ func TestApplicationRootDirectoryPlan(t *testing.T) {
 }
 
 // TestApplicationStarterKitPlan sends starter_kit on create only. The API never
-// reports it, so the configured value is what state keeps.
+// reports it, so the configured value is what state keeps. The newer kits
+// must get through too: the provider used to refuse any kit it didn't list.
 func TestApplicationStarterKitPlan(t *testing.T) {
+	for _, kit := range []string{"laravel-react", "laravel-rust", "laravel-go", "agent-kit"} {
+		t.Run(kit, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			addr := "laravel_cloud_application.app"
+			config := applicationConfig(baseURL, fmt.Sprintf("  starter_kit = %q", kit))
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config: config,
+						ConfigStateChecks: []statecheck.StateCheck{
+							statecheck.ExpectKnownValue(addr, tfjsonpath.New("starter_kit"), knownvalue.StringExact(kit)),
+						},
+						Check: func(*terraform.State) error {
+							f.mu.Lock()
+							defer f.mu.Unlock()
+							last := f.appCreates[len(f.appCreates)-1]
+							if last.StarterKit == nil || *last.StarterKit != kit {
+								return fmt.Errorf("starter_kit was not sent on create: %+v", last)
+							}
+							return nil
+						},
+					},
+					{
+						Config:           config,
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestApplicationStarterKitChangePlan refuses a different starter kit on an
+// existing application. It used to plan a replacement, which destroyed the
+// application before Laravel Cloud checked the new kit: a typo deleted it, and
+// even a valid kit failed, because the old repository still exists. Removing
+// the starter kit only records the change.
+func TestApplicationStarterKitChangePlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	addr := "laravel_cloud_application.app"
-	config := applicationConfig(baseURL, `  starter_kit = "laravel-react"`)
+	var appID string
+	sameApplication := func(s *terraform.State) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if got := s.RootModule().Resources[addr].Primary.ID; got != appID {
+			return fmt.Errorf("application %s was replaced by %s", appID, got)
+		}
+		if _, ok := f.apps[appID]; !ok || len(f.apps) != 1 || len(f.appCreates) != 1 {
+			return fmt.Errorf("want only application %s, created once; have %d applications, %d creates", appID, len(f.apps), len(f.appCreates))
+		}
+		return nil
+	}
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: config,
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(addr, tfjsonpath.New("starter_kit"), knownvalue.StringExact("laravel-react")),
-				},
-				Check: func(*terraform.State) error {
-					f.mu.Lock()
-					defer f.mu.Unlock()
-					last := f.appCreates[len(f.appCreates)-1]
-					if last.StarterKit == nil || *last.StarterKit != "laravel-react" {
-						return fmt.Errorf("starter_kit was not sent on create: %+v", last)
-					}
+				Config: applicationConfig(baseURL, `  starter_kit = "laravel-react"`),
+				Check: func(s *terraform.State) error {
+					appID = s.RootModule().Resources[addr].Primary.ID
 					return nil
 				},
 			},
 			{
-				Config:           config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Config:      applicationConfig(baseURL, `  starter_kit = "laravel-cobol"`),
+				ExpectError: regexp.MustCompile(`(?s)Starter kit cannot change.*"laravel-react" starter kit`),
+			},
+			{
+				Config:      applicationConfig(baseURL, `  starter_kit = "laravel-vue"`),
+				ExpectError: regexp.MustCompile(`Starter kit cannot change`),
+			},
+			{
+				Config: applicationConfig(baseURL, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("starter_kit"), knownvalue.Null()),
+				},
+				Check: sameApplication,
 			},
 		},
 	})
+}
+
+// TestApplicationUnknownStarterKitPlan leaves the starter kit to Laravel Cloud:
+// the plan goes through, and the apply reports the API's refusal. An empty or
+// blank value is refused at plan time: Laravel Cloud trims it and would read
+// it as no starter kit, creating the application from the repository instead.
+func TestApplicationUnknownStarterKitPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	config := applicationConfig(baseURL, `  starter_kit = "laravel-cobol"`)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:             config,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			},
+			{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`status 422.*The\s+selected\s+starter\s+kit\s+is\s+not\s+available`),
+			},
+			{
+				Config:      applicationConfig(baseURL, `  starter_kit = ""`),
+				ExpectError: regexp.MustCompile(`(?s)starter_kit.*must name a starter kit`),
+			},
+			{
+				Config:      applicationConfig(baseURL, `  starter_kit = "   "`),
+				ExpectError: regexp.MustCompile(`(?s)starter_kit.*must name a starter kit`),
+			},
+		},
+	})
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := len(f.apps); n != 0 {
+		t.Fatalf("a refused starter kit left %d applications behind", n)
+	}
 }
 
 // TestApplicationStarterKitConflictPlan rejects a starter kit combined with a root
