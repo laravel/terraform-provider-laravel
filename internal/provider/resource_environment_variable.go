@@ -67,7 +67,7 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 				Required:    true,
 				ElementType: types.StringType,
 				Sensitive:   true,
-				Description: "Map of environment variable key-value pairs. Removing a key deletes that variable from the environment. Laravel Cloud stores at most 210 variables per environment, including variables set outside Terraform.",
+				Description: "Map of environment variable key-value pairs. Removing a key deletes that variable from the environment. Laravel Cloud stores at most 210 variables per environment, including variables set outside Terraform. A value cannot be null: use \"\" for an empty value, or leave the key out.",
 			},
 		},
 	}
@@ -75,11 +75,31 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 
 // ValidateConfig rejects more variables than an environment can hold at plan
 // time. Without it the plan looked fine and the apply failed with a 422.
+//
+// It also rejects null values. A null was sent as an empty string, which
+// Laravel Cloud stored, while state kept the null, so every plan showed a
+// change. An unknown value is fine: Terraform validates again once it is known.
 func (r *EnvironmentVariableResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var vars types.Map
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("variables"), &vars)...)
 	if resp.Diagnostics.HasError() || vars.IsNull() || vars.IsUnknown() {
 		return
+	}
+	var nulls []string
+	for key, value := range vars.Elements() {
+		if value.IsNull() {
+			nulls = append(nulls, key)
+		}
+	}
+	sort.Strings(nulls)
+	for _, key := range nulls {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("variables").AtMapKey(key),
+			"Environment variable is null",
+			fmt.Sprintf("The value of %s is null. Laravel Cloud stores a variable without a value as an empty string, "+
+				"so a null would show a change on every plan. Set it to \"\" for an empty value, or leave the key out, "+
+				"for example with a for expression: { for k, v in local.variables : k => v if v != null }.", key),
+		)
 	}
 	if n := len(vars.Elements()); n > maxEnvironmentVariables {
 		resp.Diagnostics.AddAttributeError(
