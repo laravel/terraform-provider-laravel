@@ -21,8 +21,55 @@ permissions:
   contents: read
 
 jobs:
+  # A release-please pull request only bumps the version in
+  # .release-please-manifest.json and adds the release to CHANGELOG.md. The
+  # code it releases passed every check below when it merged, so they are
+  # skipped for it, in the pull request and in the merge queue. The decision
+  # rests on the files changed, not on the title or branch, which any pull
+  # request could copy: a release pull request that changes anything else is
+  # checked in full.
+  #
+  # The checks depend on this job but run unless it says release_only, so if
+  # it can't tell, they all run. (A job skipped because a job it needs failed
+  # counts as passing for a required check, so a plain dependency would let a
+  # broken detection skip everything.) A skipped required check counts as
+  # passing, so a release pull request merges without them.
+  release-only:
+    name: Detect Release-Only Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release_only: ${{ steps.files.outputs.release_only }}
+    steps:
+      - name: List the changed files
+        id: files
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        # Never fails, so a detection that goes wrong can't look like a failed
+        # check to the merge queue failure report: anything other than a
+        # clear answer leaves release_only false, and every check runs. The
+        # file names aren't printed, since a contributor chooses them and the
+        # runner would read one shaped like a workflow command as one.
+        run: |
+          release_only=false
+          if ! compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD"); then
+            echo "::warning::Could not compare the changes, so every check runs."
+          # Decided in jq on whole paths, since a path may contain a newline.
+          # A renamed file's old path counts too, so a rename can't hide a
+          # change outside the two release files.
+          elif [ "$(jq '[(.files // [])[] | .filename, (.previous_filename // empty)]
+            | length > 0 and all(. == "CHANGELOG.md" or . == ".release-please-manifest.json")' <<< "$compare" 2>/dev/null || true)" = true ]; then
+            release_only=true
+          fi
+          echo "release_only=$release_only" | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: Build
+    needs: release-only
+    if: ${{ !cancelled() && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -45,6 +92,8 @@ jobs:
 
   test:
     name: Unit Tests
+    needs: release-only
+    if: ${{ !cancelled() && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -62,6 +111,8 @@ jobs:
 
   vet:
     name: Vet
+    needs: release-only
+    if: ${{ !cancelled() && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -79,6 +130,8 @@ jobs:
 
   fmt:
     name: Format Check
+    needs: release-only
+    if: ${{ !cancelled() && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -102,6 +155,8 @@ jobs:
 
   lint:
     name: Lint
+    needs: release-only
+    if: ${{ !cancelled() && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -124,6 +179,8 @@ jobs:
   # silently go stale -- so the drift is a build failure, not a review comment.
   docs:
     name: Docs Up To Date
+    needs: release-only
+    if: ${{ !cancelled() && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -165,30 +222,43 @@ jobs:
   # of the Cloud API, so they need no token and create nothing. That makes them
   # cheap enough to run across the Terraform versions the README claims support
   # for -- the compatibility surface acceptance tests never exercise.
+  #
+  # For a release pull request this job runs with its steps skipped, rather
+  # than being skipped itself like the other checks: a matrix job skipped as a
+  # whole reports one check under its unexpanded name, so the required check
+  # for each Terraform version would never report.
   plan:
     name: Plan Tests (TF ${{ matrix.terraform }})
+    needs: release-only
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      RELEASE_ONLY: ${{ needs.release-only.outputs.release_only }}
     strategy:
       fail-fast: false
       matrix:
         terraform: ["1.0.*", "1.8.*", "latest"]
     steps:
       - uses: *checkout_action
+        if: env.RELEASE_ONLY != 'true'
         with:
           persist-credentials: false
 
       - uses: *setup_go_action
+        if: env.RELEASE_ONLY != 'true'
         with:
           go-version-file: "go.mod"
           cache: true
 
       - uses: *setup_terraform_action
+        if: env.RELEASE_ONLY != 'true'
         with:
           terraform_version: ${{ matrix.terraform }}
           terraform_wrapper: false
 
       - name: Run plan-check tests
+        if: env.RELEASE_ONLY != 'true'
         env:
           TF_ACC: "1"
         run: go test ./internal/provider/ -count=1 -run 'Plan$' -timeout 15m
@@ -198,6 +268,8 @@ jobs:
   # version CI builds with (from go.mod).
   govulncheck:
     name: Go Vulnerabilities (govulncheck)
+    needs: release-only
+    if: ${{ !cancelled() && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -220,7 +292,8 @@ jobs:
   # queue it shows as skipped, which counts as passing.
   dependency-review:
     name: Dependency Review
-    if: github.event_name == 'pull_request'
+    needs: release-only
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -234,6 +307,8 @@ jobs:
   # permission.
   zizmor:
     name: Workflow Security (zizmor)
+    needs: release-only
+    if: ${{ !cancelled() && needs.release-only.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -251,6 +326,8 @@ jobs:
     name: Acceptance Tests
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    # Build, Unit Tests and Vet are skipped for a release pull request, and so
+    # is this job, since it needs them.
     needs: [build, test, vet]
     # Every run creates and destroys billable resources, so it runs once per
     # change, in the merge queue: GitHub tests the approved pull request merged
@@ -364,7 +441,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: [build, test, vet, fmt, lint, docs, plan, govulncheck, zizmor, acceptance]
-    if: failure() && github.event_name == 'merge_group'
+    # On the results of the jobs listed, not failure(): that also sees jobs
+    # further back, such as Detect Release-Only Changes, and would report a
+    # queue run whose checks all passed.
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && contains(needs.*.result, 'failure') }}
     permissions:
       pull-requests: write
     steps:
