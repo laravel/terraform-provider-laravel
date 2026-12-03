@@ -74,10 +74,33 @@ jobs:
           fi
           echo "Version check passed: v$PREV -> $TAG"
 
+  # CI skips its checks on release pull requests, since the code they release
+  # passed them when it merged. The vulnerability database keeps growing
+  # after that, though, so the release is scanned again here before anything
+  # is built or published. A separate job, without secrets or write access,
+  # so the scan never runs next to the signing key.
+  govulncheck:
+    name: Go Vulnerabilities (govulncheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: *checkout_action
+        with:
+          persist-credentials: false
+
+      - uses: &setup_go_action actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      # An exact version, which the Go checksum database makes immutable.
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
   release:
     name: Build & Release
     runs-on: ubuntu-latest
-    needs: validate-version
+    needs: [validate-version, govulncheck]
     timeout-minutes: 30
     # Only this job writes: GoReleaser uploads the assets to the draft
     # release and publishes it.
@@ -91,7 +114,7 @@ jobs:
 
       # No Go cache: other workflows write it, and the release must not
       # build from anything they left there.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: *setup_go_action
         with:
           go-version-file: "go.mod"
           cache: false
