@@ -9,6 +9,13 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.10.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.9.1...v1.10.0) (2026-12-03)
+
+
+### Features
+
+* manage DNS records on domains Laravel Cloud hosts ([#66](https://github.com/laravel/terraform-provider-laravel/issues/66)) ([7e45e8a](https://github.com/laravel/terraform-provider-laravel/commit/7e45e8a833ab952c12bb495adf1a5823427ae036))
+
 ## [1.9.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.9.0...v1.9.1) (2026-12-02)
 
 
