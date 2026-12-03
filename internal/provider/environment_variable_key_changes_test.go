@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
 
 func stringValues(m map[string]string) map[string]types.String {
@@ -37,6 +40,82 @@ func TestCompareVariableKeys(t *testing.T) {
 
 	if got := compareVariableKeys(prior, prior); !reflect.DeepEqual(got, variableKeyChanges{}) {
 		t.Fatalf("no change: got %+v", got)
+	}
+}
+
+// TestLogPlannedVariableKeys drives ModifyPlan's logging with real plan and
+// state values. Only an update in place logs: creating, destroying and
+// replacing the resource (a new or not yet known environment_id) log nothing,
+// because they write or delete every key.
+func TestLogPlannedVariableKeys(t *testing.T) {
+	ctx := context.Background()
+	schemaResp := &resource.SchemaResponse{}
+	(&EnvironmentVariableResource{}).Schema(ctx, resource.SchemaRequest{}, schemaResp)
+	sch := schemaResp.Schema
+	objType := sch.Type().TerraformType(ctx)
+	mapType := tftypes.Map{ElementType: tftypes.String}
+
+	vars := func(m map[string]string, unknown ...string) tftypes.Value {
+		values := map[string]tftypes.Value{}
+		for k, v := range m {
+			values[k] = tftypes.NewValue(tftypes.String, v)
+		}
+		for _, k := range unknown {
+			values[k] = tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
+		}
+		return tftypes.NewValue(mapType, values)
+	}
+	object := func(envID any, variables tftypes.Value) tftypes.Value {
+		return tftypes.NewValue(objType, map[string]tftypes.Value{
+			"id":             tftypes.NewValue(tftypes.String, "env-1"),
+			"environment_id": tftypes.NewValue(tftypes.String, envID),
+			"variables":      variables,
+		})
+	}
+	prior := object("env-1", vars(map[string]string{"KEEP": "same-secret", "EDIT": "old-secret", "DROP": "gone-secret", "LATE": "late-secret"}))
+	changed := vars(map[string]string{"KEEP": "same-secret", "EDIT": "new-secret", "NEW": "new-key-secret"}, "LATE")
+	null := tftypes.NewValue(objType, nil)
+
+	for _, tc := range []struct {
+		name        string
+		state, plan tftypes.Value
+		want        []map[string]any
+	}{
+		{
+			name:  "update",
+			state: prior, plan: object("env-1", changed),
+			want: []map[string]any{{
+				"environment_id": "env-1", "added": []string{"NEW"}, "removed": []string{"DROP"},
+				"changed": []string{"EDIT"}, "unknown_until_apply": []string{"LATE"},
+			}},
+		},
+		{
+			name:  "whole map only known during the apply",
+			state: prior, plan: object("env-1", tftypes.NewValue(mapType, tftypes.UnknownValue)),
+			want: []map[string]any{{"environment_id": "env-1"}},
+		},
+		{name: "no change", state: prior, plan: prior},
+		{name: "replaced by a new environment", state: prior, plan: object("env-2", changed)},
+		{name: "replaced by an environment not known yet", state: prior, plan: object(tftypes.UnknownValue, changed)},
+		{name: "create", state: null, plan: object("env-1", changed)},
+		{name: "destroy", state: prior, plan: null},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logged []map[string]any
+			capture := func(_ context.Context, _ string, fields ...map[string]any) {
+				logged = append(logged, fields...)
+			}
+			diags := logPlannedVariableKeys(ctx, resource.ModifyPlanRequest{
+				State: tfsdk.State{Schema: sch, Raw: tc.state},
+				Plan:  tfsdk.Plan{Schema: sch, Raw: tc.plan},
+			}, capture)
+			if diags.HasError() {
+				t.Fatalf("unexpected diagnostics: %v", diags)
+			}
+			if !reflect.DeepEqual(logged, tc.want) {
+				t.Fatalf("logged %v, want %v", logged, tc.want)
+			}
+		})
 	}
 }
 

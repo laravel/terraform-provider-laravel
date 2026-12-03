@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -292,33 +293,44 @@ func unresolvedReferencesDetail(envID string, below map[string][]string) string 
 
 // ModifyPlan logs the names of the keys an update adds, removes, changes, or
 // only knows during the apply. The variables are sensitive, so the plan shows
-// only that the map changes, not which keys do. Creating and destroying change
-// every key, which the plan already says.
+// only that the map changes, not which keys do.
 func (r *EnvironmentVariableResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	resp.Diagnostics.Append(logPlannedVariableKeys(ctx, req, tflog.Debug)...)
+}
+
+// logPlannedVariableKeys does ModifyPlan's logging with log, which is
+// tflog.Debug outside tests. Creating, destroying and replacing write or
+// delete every key, which the plan already says, so they log nothing. A new
+// environment_id replaces the resource; the framework does not pass that
+// attribute's replacement to this hook, so the IDs are compared.
+func logPlannedVariableKeys(ctx context.Context, req resource.ModifyPlanRequest, log func(context.Context, string, ...map[string]any)) diag.Diagnostics {
+	var diags diag.Diagnostics
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
-		return
+		return diags
 	}
-	var envID types.String
+	var envID, plannedEnvID types.String
 	var prior map[string]types.String
 	var planned types.Map
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("environment_id"), &envID)...)
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("variables"), &prior)...)
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("variables"), &planned)...)
-	if resp.Diagnostics.HasError() {
-		return
+	diags.Append(req.State.GetAttribute(ctx, path.Root("environment_id"), &envID)...)
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("environment_id"), &plannedEnvID)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("variables"), &prior)...)
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("variables"), &planned)...)
+	if diags.HasError() || !plannedEnvID.Equal(envID) {
+		return diags
 	}
 	if planned.IsUnknown() {
-		tflog.Debug(ctx, "Environment variables are only known during the apply, so which keys change is not known yet",
+		log(ctx, "Environment variables are only known during the apply, so which keys change is not known yet",
 			map[string]any{"environment_id": envID.ValueString()})
-		return
+		return diags
 	}
 	var next map[string]types.String
-	resp.Diagnostics.Append(planned.ElementsAs(ctx, &next, false)...)
-	if resp.Diagnostics.HasError() {
-		return
+	diags.Append(planned.ElementsAs(ctx, &next, false)...)
+	if diags.HasError() {
+		return diags
 	}
-	logVariableKeyChanges(ctx, tflog.Debug, "Environment variables this plan changes (names only)",
+	logVariableKeyChanges(ctx, log, "Environment variables this plan changes (names only)",
 		envID.ValueString(), compareVariableKeys(prior, next))
+	return diags
 }
 
 // variableKeyChanges names the keys that differ between two sets of
