@@ -9,6 +9,13 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.10.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.10.0...v1.10.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* say when organization domains report nameservers_verified_at ([#68](https://github.com/laravel/terraform-provider-laravel/issues/68)) ([e4c9fa2](https://github.com/laravel/terraform-provider-laravel/commit/e4c9fa21dbae09923d7015be8150fc4285cd205d))
+
 ## [1.10.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.9.1...v1.10.0) (2026-12-03)
 
 
