@@ -58,7 +58,10 @@ func TestReferencesBelow(t *testing.T) {
 	detail := unresolvedReferencesDetail("env-1", got)
 	for _, line := range []string{
 		"  - LOOP_A references LOOP_B\n  - SELF references SELF\n  - TO_BELOW references LATE, UNMANAGED_BELOW\n",
-		"empty string",
+		// An injected variable of the same name serves the reference when the
+		// application runs, so the warning must not promise an empty string.
+		"a variable Laravel Cloud injects under that name, such as APP_URL, if there is one, and an empty string otherwise",
+		"If a reference is meant to use the variable defined in this environment",
 		"https://laravel.com/cloud/docs/environments#referencing-other-variables",
 	} {
 		if !strings.Contains(detail, line) {

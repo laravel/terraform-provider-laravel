@@ -54,10 +54,13 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 			"Laravel Cloud resolves a reference to a custom variable only when that variable is defined above it " +
 			"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
 			"Keys this resource adds are sent after the keys they reference in the same map, but a key that already exists keeps its place, " +
-			"so a reference from an existing key to a key added later does not resolve. " +
-			"A reference that does not resolve gives JavaScript, Go, Python, Ruby and Rust applications an empty string in its place, " +
-			"and Terraform warns on each refresh while a value managed here references a variable defined below it. " +
+			"so a reference from an existing key to a key added later does not resolve to it. " +
+			"Terraform warns on each refresh while a value managed here references a variable defined below it: in JavaScript, Go, Python, " +
+			"Ruby and Rust applications, such a reference gets the value of a variable Laravel Cloud injects under that name, if there is one, " +
+			"and an empty string otherwise. " +
 			"Terraform compares the value as written, so a resolved reference does not show as a change. " +
+			"If the environment defines a variable more than once, which the API's append method allows, " +
+			"a value that references it can show a change on every plan: remove the extra definition. " +
 			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -204,7 +207,7 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 		refreshed[key] = types.StringValue(value)
 	}
 	if below := referencesBelow(*env.Attributes.EnvironmentVariables, state.Variables); len(below) > 0 {
-		resp.Diagnostics.AddWarning("Environment variable references do not resolve",
+		resp.Diagnostics.AddWarning("Environment variables reference variables defined below them",
 			unresolvedReferencesDetail(state.EnvironmentID.ValueString(), below))
 	}
 	state.Variables = refreshed
@@ -212,12 +215,14 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// referencesBelow finds the ${NAME} references Laravel Cloud leaves unresolved
-// because NAME is defined below the variable that references it, or is that
-// variable. listed is in the order the API reports, which is the order the
-// variables are defined in. It returns, for each key in written whose value
-// as written has such references, the names they reference. A name the API
-// does not list, such as a variable Laravel Cloud injects, is left alone.
+// referencesBelow finds the ${NAME} references Laravel Cloud does not resolve
+// to the variable NAME, because NAME is defined below the variable that
+// references it, or is that variable. listed is in the order the API reports,
+// which is the order the variables are defined in. It returns, for each key in
+// written whose value as written has such references, the names they
+// reference. A name the API does not list, such as a variable Laravel Cloud
+// injects, is left alone. An injected variable of a listed name can still
+// serve the reference when the application runs, so the warning says so.
 func referencesBelow(listed []client.EnvironmentVariable, written map[string]types.String) map[string][]string {
 	position := make(map[string]int, len(listed))
 	for i, v := range listed {
@@ -258,11 +263,12 @@ func unresolvedReferencesDetail(envID string, below map[string][]string) string 
 		lines = append(lines, fmt.Sprintf("  - %s references %s", key, strings.Join(below[key], ", ")))
 	}
 	return "In environment " + envID + ", these references name a variable defined below the variable that references it, " +
-		"or the variable itself, so Laravel Cloud does not resolve them:\n" + strings.Join(lines, "\n") + "\n\n" +
-		"JavaScript, Go, Python, Ruby and Rust applications get an empty string in their place " +
+		"or the variable itself, so Laravel Cloud does not resolve them to that variable:\n" + strings.Join(lines, "\n") + "\n\n" +
+		"In JavaScript, Go, Python, Ruby and Rust applications, such a reference gets the value of a variable Laravel Cloud " +
+		"injects under that name, such as APP_URL, if there is one, and an empty string otherwise " +
 		"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
-		"To fix it, build the value in Terraform instead, or remove the referencing key in one apply and add it back in the next, " +
-		"so that it is added below the variables it references."
+		"If a reference is meant to use the variable defined in this environment, build the value in Terraform instead, " +
+		"or remove the referencing key in one apply and add it back in the next, so that it is added below the variables it references."
 }
 
 func (r *EnvironmentVariableResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
