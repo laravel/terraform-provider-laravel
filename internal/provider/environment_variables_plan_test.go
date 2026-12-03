@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -179,6 +180,118 @@ func TestEnvironmentVariablesDriftPlan(t *testing.T) {
 						plancheck.ExpectResourceAction("laravel_cloud_environment_variables.vars", plancheck.ResourceActionUpdate),
 					},
 				},
+			},
+		},
+	})
+}
+
+// TestEnvironmentVariablesReferencesPlan covers values that reference other
+// variables as ${NAME}. Laravel Cloud stores a reference as written, reports
+// the value with it resolved, and resolves it only to a variable above it.
+// Read used to record the resolved value, so every plan showed a change, and
+// keys were sent in map order, so a reference to a key in the same map
+// resolved only by chance.
+func TestEnvironmentVariablesReferencesPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_environment_variables.vars"
+	config := func(serviceName, extra string) string {
+		return environmentVariablesConfig(baseURL, fmt.Sprintf(`
+    OTEL_RESOURCE_ATTRIBUTES = "service=$${OTEL_SERVICE_NAME},environment=$${APP_ENV}"
+    OTEL_SERVICE_NAME        = %q
+    APP_ENV                  = "production"
+    A_CALLBACK_URL           = "$${B_BASE_URL}/callback"
+    B_BASE_URL               = "https://$${C_HOST}"
+    C_HOST                   = "api.example.com"
+    D_UNDEFINED              = "$${NOT_DEFINED}"
+    E_LOOP                   = "$${F_LOOP}"
+    F_LOOP                   = "$${E_LOOP}"
+%s`, serviceName, extra))
+	}
+
+	// expectResolved checks what the application gets, which is what the API
+	// reports.
+	expectResolved := func(want map[string]string) func(*terraform.State) error {
+		return func(*terraform.State) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for envID := range f.vars {
+				got := map[string]string{}
+				for _, v := range f.resolvedVariables(envID) {
+					got[v.Key] = v.Value
+				}
+				for k, w := range want {
+					if got[k] != w {
+						return fmt.Errorf("environment %s resolves %s to %q, want %q", envID, k, got[k], w)
+					}
+				}
+			}
+			return nil
+		}
+	}
+	mutate := func(key, value string) func() {
+		return func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, vars := range f.vars {
+				vars[key] = value
+			}
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// The step fails if the plan after the apply is not empty.
+				Config: config("checkout", ""),
+				Check: resource.ComposeTestCheckFunc(
+					expectResolved(map[string]string{
+						"OTEL_RESOURCE_ATTRIBUTES": "service=checkout,environment=production",
+						"A_CALLBACK_URL":           "https://api.example.com/callback",
+						"D_UNDEFINED":              "${NOT_DEFINED}",
+					}),
+					func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						want := []string{"APP_ENV", "C_HOST", "B_BASE_URL", "A_CALLBACK_URL", "D_UNDEFINED",
+							"F_LOOP", "E_LOOP", "OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES"}
+						if got := f.varRequests[0]; !slices.Equal(got, want) {
+							return fmt.Errorf("keys sent in order %v, want %v", got, want)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				Config: config("checkout", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				// The value as written is changed outside Terraform. It resolves
+				// to something else, so the plan puts it back.
+				PreConfig: mutate("OTEL_RESOURCE_ATTRIBUTES", "service=${OTEL_SERVICE_NAME},environment=staging"),
+				Config:    config("checkout", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: expectResolved(map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "service=checkout,environment=production"}),
+			},
+			{
+				// A referenced value changes: the referencing key follows it.
+				Config: config("renamed", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: expectResolved(map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "service=renamed,environment=production"}),
+			},
+			{
+				// The key a stored reference names is added later, so it lands
+				// below the reference, which stays unresolved, as documented. The
+				// plan after the apply is still empty.
+				Config: config("renamed", `    NOT_DEFINED = "defined now"`),
+				Check:  expectResolved(map[string]string{"D_UNDEFINED": "${NOT_DEFINED}"}),
 			},
 		},
 	})

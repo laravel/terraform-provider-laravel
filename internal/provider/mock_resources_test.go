@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -710,6 +711,9 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 		if merged == nil {
 			merged = map[string]string{}
 		}
+		// An existing key keeps its place; a new key goes at the end.
+		order := slices.Clone(f.varOrder[id])
+		sent := make([]string, 0, len(list))
 		for _, item := range list {
 			v, ok := item.(map[string]any)
 			if !ok {
@@ -717,7 +721,12 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 			}
 			key, _ := v["key"].(string)
 			value, _ := v["value"].(string)
+			if _, exists := merged[key]; !exists {
+				// A key deleted earlier comes back at the end.
+				order = append(slices.DeleteFunc(order, func(k string) bool { return k == key }), key)
+			}
 			merged[key] = value
+			sent = append(sent, key)
 		}
 		if existing := len(f.vars[id]); len(merged) > 210 {
 			invalid(fmt.Sprintf("An environment may not have more than 210 variables. "+
@@ -725,6 +734,8 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 			return
 		}
 		f.vars[id] = merged
+		f.varOrder[id] = order
+		f.varRequests = append(f.varRequests, sent)
 
 		writeJSON(w, http.StatusOK, jsonAPIObject(id, "environments", map[string]any{}))
 	})

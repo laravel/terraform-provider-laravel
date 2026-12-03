@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -47,7 +48,14 @@ func (r *EnvironmentVariableResource) Metadata(_ context.Context, req resource.M
 
 func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages environment variables for a Laravel Cloud environment. Keys in this map are written on every apply, and a key removed from the map is deleted from the environment. Variables set outside Terraform are left alone: they are neither read into state nor removed. Detecting changes made outside Terraform needs a token with the \"View environment variables\" permission; without it, Terraform keeps the values from its state and warns on each refresh.",
+		Description: "Manages environment variables for a Laravel Cloud environment. Keys in this map are written on every apply, and a key removed from the map is deleted from the environment. Variables set outside Terraform are left alone: they are neither read into state nor removed. Detecting changes made outside Terraform needs a token with the \"View environment variables\" permission; without it, Terraform keeps the values from its state and warns on each refresh.\n\n" +
+			"A value may reference another variable as ${NAME}, written $${NAME} in Terraform so that Terraform does not interpolate it. " +
+			"Laravel Cloud resolves a reference to a custom variable only when that variable is defined above it " +
+			"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
+			"Keys this resource adds are sent after the keys they reference in the same map, but a key that already exists keeps its place, " +
+			"so a reference from an existing key to a key added later does not resolve. " +
+			"Terraform compares the value as written, so a resolved reference does not show as a change. " +
+			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -169,12 +177,22 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 	// configuration, and Update would delete them. Reading is not a licence to
 	// take ownership of things Terraform did not create.
 	refreshed := make(map[string]types.String, len(state.Variables))
-	for key := range state.Variables {
-		if value, ok := remote[key]; ok {
-			refreshed[key] = types.StringValue(value)
+	for key, prior := range state.Variables {
+		value, ok := remote[key]
+		if !ok {
+			// A key that is no longer there is dropped, which is what makes an
+			// external deletion show up as a diff that puts it back.
+			continue
 		}
-		// A key that is no longer there is dropped, which is what makes an
-		// external deletion show up as a diff that puts it back.
+		// Laravel Cloud stores a ${NAME} reference as written but reports the
+		// value with it resolved. Recording the resolved value showed a change
+		// on every plan, so the value as written stays while it still resolves
+		// to what Laravel Cloud reports.
+		if !prior.IsNull() && !prior.IsUnknown() && resolveVariableReferences(prior.ValueString(), remote) == value {
+			refreshed[key] = prior
+			continue
+		}
+		refreshed[key] = types.StringValue(value)
 	}
 	state.Variables = refreshed
 
@@ -254,14 +272,74 @@ func (r *EnvironmentVariableResource) setVariables(ctx context.Context, envID st
 		return nil
 	}
 	list := make([]client.EnvironmentVariable, 0, len(vars))
-	for k, v := range vars {
-		list = append(list, client.EnvironmentVariable{Key: k, Value: v.ValueString()})
+	for _, k := range variablesInReferenceOrder(vars) {
+		list = append(list, client.EnvironmentVariable{Key: k, Value: vars[k].ValueString()})
 	}
 	_, err := r.client.SetEnvironmentVariables(ctx, envID, client.AddEnvironmentVariablesRequest{
 		Method:    "set",
 		Variables: list,
 	})
 	return err
+}
+
+// variableReference matches a ${NAME} reference to another variable.
+var variableReference = regexp.MustCompile(`\$\{([A-Za-z0-9_.]+)\}`)
+
+// resolveVariableReferences replaces each ${NAME} in value with vars[NAME]. A
+// name vars does not hold stays as written, as it does in Laravel Cloud.
+func resolveVariableReferences(value string, vars map[string]string) string {
+	if !strings.Contains(value, "${") {
+		return value
+	}
+	return variableReference.ReplaceAllStringFunc(value, func(ref string) string {
+		if resolved, ok := vars[ref[2:len(ref)-1]]; ok {
+			return resolved
+		}
+		return ref
+	})
+}
+
+// variablesInReferenceOrder returns the keys of vars sorted, except that each
+// key comes after the keys it references. Laravel Cloud resolves a reference
+// only to a variable defined above it and adds new keys in the order they are
+// sent. A loop of keys that reference each other cannot all resolve; it is
+// broken at the key the sorted walk reaches first.
+func variablesInReferenceOrder(vars map[string]types.String) []string {
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	const (
+		visiting = 1
+		done     = 2
+	)
+	seen := make(map[string]int, len(keys))
+	ordered := make([]string, 0, len(keys))
+	var visit func(key string)
+	visit = func(key string) {
+		if seen[key] != 0 {
+			return
+		}
+		seen[key] = visiting
+		var refs []string
+		for _, m := range variableReference.FindAllStringSubmatch(vars[key].ValueString(), -1) {
+			if _, ok := vars[m[1]]; ok {
+				refs = append(refs, m[1])
+			}
+		}
+		sort.Strings(refs)
+		for _, ref := range refs {
+			visit(ref)
+		}
+		seen[key] = done
+		ordered = append(ordered, key)
+	}
+	for _, k := range keys {
+		visit(k)
+	}
+	return ordered
 }
 
 // deleteVariables deletes keys from the environment, skipping keys that are
