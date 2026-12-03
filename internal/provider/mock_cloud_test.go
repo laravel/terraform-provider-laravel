@@ -154,6 +154,9 @@ type fakeCloud struct {
 	// edgeRules models the rulesets of the dedicated edge network; see
 	// mock_edge_network_rules_test.go.
 	edgeRules *fakeEdgeRules
+	// orgDomains models the organization domains and their DNS records; see
+	// mock_organization_domains_test.go.
+	orgDomains *fakeOrgDomains
 	// internalNetworkingWrites counts the internal networking writes by
 	// method.
 	internalNetworkingWrites map[string]int
@@ -289,6 +292,7 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 	f.registerEnvironmentExtraRoutes(mux)
 	f.registerEdgeNetworkRuleRoutes(mux)
 	f.registerInternalNetworkingRoutes(mux)
+	f.registerOrganizationDomainRoutes(mux)
 
 	// Pacing would only slow the fake down; TestRateLimitedReadsPlan covers
 	// what the provider does when Laravel Cloud's limits are reached.

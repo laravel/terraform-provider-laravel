@@ -48,6 +48,7 @@ unless its variable is set:
 | `LARAVEL_CLOUD_TEST_MAIN_BRANCH_REPOSITORY` | A repository whose default branch is `main` |
 | `LARAVEL_CLOUD_TEST_UNUSED_REPOSITORY` | A repository with default branch `main` that no other application in the organization uses |
 | `LARAVEL_CLOUD_TEST_DOMAIN_ZONE` | A real domain zone, such as `example.dev`; the test adds an unverified domain under it |
+| `LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN` | A domain whose DNS Laravel Cloud hosts for the organization, such as one bought through Laravel Cloud; the test adds DNS records to it and deletes them, so use a domain that serves nothing else. The sweeper removes leftover test records from this domain only |
 | `LARAVEL_CLOUD_TEST_AUTO_SCALING` | Any value, when the organization's plan includes automatic instance scaling |
 
 `LARAVEL_CLOUD_TEST_SLACK_CHANNEL` names a channel in the Slack workspace

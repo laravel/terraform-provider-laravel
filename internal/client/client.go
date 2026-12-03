@@ -349,6 +349,13 @@ func IsNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == 404
 }
 
+// IsForbidden returns true if the error is a 403: the API token lacks the
+// permission the request needs.
+func IsForbidden(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden
+}
+
 // IsBusy returns true if the API refused the request because the resource, or
 // the database cluster it belongs to, has another operation in progress -- a
 // cluster that is still being created counts. The same request succeeds once

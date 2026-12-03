@@ -232,6 +232,7 @@ func (p *LaravelCloudProvider) Resources(_ context.Context) []func() resource.Re
 		NewEnvironmentResendResource,
 		NewEdgeNetworkRuleResource,
 		NewEnvironmentInternalNetworkingResource,
+		NewDNSRecordResource,
 	}
 }
 
@@ -252,5 +253,6 @@ func (p *LaravelCloudProvider) DataSources(_ context.Context) []func() datasourc
 		NewDatabasePresetsDataSource,
 		NewResendDomainsDataSource,
 		NewResendReusableKeysDataSource,
+		NewOrganizationDomainsDataSource,
 	}
 }

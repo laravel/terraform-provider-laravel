@@ -34,6 +34,8 @@ jobs:
       # The acceptance job's prefix: this sweeps CI's resources only, never
       # those of someone running the tests locally with the default prefix.
       LARAVEL_CLOUD_TEST_NAME_PREFIX: tfci-
+      # DNS records are swept from this domain only.
+      LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN: ${{ vars.LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN }}
     steps:
       - name: Check the API token is set
         run: |
