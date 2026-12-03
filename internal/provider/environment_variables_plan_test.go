@@ -3,6 +3,8 @@ package provider
 import (
 	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -179,6 +181,208 @@ func TestEnvironmentVariablesDriftPlan(t *testing.T) {
 						plancheck.ExpectResourceAction("laravel_cloud_environment_variables.vars", plancheck.ResourceActionUpdate),
 					},
 				},
+			},
+		},
+	})
+}
+
+// TestEnvironmentVariablesReferencesPlan covers values that reference other
+// variables as ${NAME}. Laravel Cloud stores a reference as written, reports
+// the value with it resolved, and resolves it only to a variable above it.
+// Read used to record the resolved value, so every plan showed a change, and
+// keys were sent in map order, so a reference to a key in the same map
+// resolved only by chance.
+func TestEnvironmentVariablesReferencesPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_environment_variables.vars"
+	config := func(serviceName, extra string) string {
+		return environmentVariablesConfig(baseURL, fmt.Sprintf(`
+    OTEL_RESOURCE_ATTRIBUTES = "service=$${OTEL_SERVICE_NAME},environment=$${APP_ENV}"
+    OTEL_SERVICE_NAME        = %q
+    APP_ENV                  = "production"
+    A_CALLBACK_URL           = "$${B_BASE_URL}/callback"
+    B_BASE_URL               = "https://$${C_HOST}"
+    C_HOST                   = "api.example.com"
+    D_MIXED                  = "$${NOT_DEFINED}-$${C_HOST}"
+    E_LOOP                   = "$${F_LOOP}"
+    F_LOOP                   = "$${E_LOOP}"
+%s`, serviceName, extra))
+	}
+
+	// expectResolved checks the values as the API reports them, references
+	// resolved.
+	expectResolved := func(want map[string]string) func(*terraform.State) error {
+		return func(*terraform.State) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for envID := range f.vars {
+				got := map[string]string{}
+				for _, v := range f.resolvedVariables(envID) {
+					got[v.Key] = v.Value
+				}
+				for k, w := range want {
+					if got[k] != w {
+						return fmt.Errorf("environment %s resolves %s to %q, want %q", envID, k, got[k], w)
+					}
+				}
+			}
+			return nil
+		}
+	}
+	mutate := func(key, value string) func() {
+		return func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, vars := range f.vars {
+				vars[key] = value
+			}
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// The step fails if the plan after the apply is not empty.
+				Config: config("checkout", ""),
+				Check: resource.ComposeTestCheckFunc(
+					expectResolved(map[string]string{
+						"OTEL_RESOURCE_ATTRIBUTES": "service=checkout,environment=production",
+						"A_CALLBACK_URL":           "https://api.example.com/callback",
+						"D_MIXED":                  "${NOT_DEFINED}-api.example.com",
+					}),
+					func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						want := []string{"APP_ENV", "C_HOST", "B_BASE_URL", "A_CALLBACK_URL", "D_MIXED",
+							"F_LOOP", "E_LOOP", "OTEL_SERVICE_NAME", "OTEL_RESOURCE_ATTRIBUTES"}
+						if got := f.varRequests[0]; !slices.Equal(got, want) {
+							return fmt.Errorf("keys sent in order %v, want %v", got, want)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				Config: config("checkout", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+			{
+				// The value as written is changed outside Terraform. It resolves
+				// to something else, so the plan puts it back.
+				PreConfig: mutate("OTEL_RESOURCE_ATTRIBUTES", "service=${OTEL_SERVICE_NAME},environment=staging"),
+				Config:    config("checkout", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: expectResolved(map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "service=checkout,environment=production"}),
+			},
+			{
+				// A referenced value changes: the referencing key follows it.
+				Config: config("renamed", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: expectResolved(map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "service=renamed,environment=production"}),
+			},
+			{
+				// The key a stored reference names is added later, so it lands
+				// below the reference, which stays unresolved, as documented,
+				// while the reference to C_HOST above it resolves. The plan after
+				// the apply is still empty: resolving against every variable,
+				// not only those above, showed a change on every plan here.
+				Config: config("renamed", `    NOT_DEFINED = "defined now"`),
+				Check:  expectResolved(map[string]string{"D_MIXED": "${NOT_DEFINED}-api.example.com"}),
+			},
+		},
+	})
+}
+
+// TestEnvironmentVariablesReferenceSecretPlan keeps another variable's value
+// out of state. ALIAS references SECRET_TOKEN, which is set outside
+// Terraform, so Laravel Cloud reports ALIAS with the secret in it. While the
+// value as written resolves to that, state keeps the value as written; when
+// it changes outside Terraform, state records a placeholder, not the reported
+// value. A value without references still records what Laravel Cloud reports.
+func TestEnvironmentVariablesReferenceSecretPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_environment_variables.vars"
+	const secret = "s3cr3t-token"
+	config := environmentVariablesConfig(baseURL, `
+    ALIAS = "$${SECRET_TOKEN}-alias"
+    PLAIN = "plain"
+`)
+	stateHas := func(want map[string]string) func(*terraform.State) error {
+		return func(s *terraform.State) error {
+			attrs := s.RootModule().Resources[addr].Primary.Attributes
+			for k, v := range attrs {
+				if strings.Contains(v, secret) {
+					return fmt.Errorf("state holds the secret in %s", k)
+				}
+			}
+			for key, w := range want {
+				if got := attrs["variables."+key]; got != w {
+					return fmt.Errorf("state has %s = %q, want %q", key, got, w)
+				}
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config},
+			{
+				// The secret is set outside Terraform, above ALIAS.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for envID, vars := range f.vars {
+						vars["SECRET_TOKEN"] = secret
+						f.varOrder[envID] = append([]string{"SECRET_TOKEN"}, f.varOrder[envID]...)
+					}
+				},
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: stateHas(map[string]string{"ALIAS": "${SECRET_TOKEN}-alias"}),
+			},
+			{
+				// Both values change outside Terraform.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for _, vars := range f.vars {
+						vars["ALIAS"] = "${SECRET_TOKEN}-edited"
+						vars["PLAIN"] = "edited"
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              stateHas(map[string]string{"ALIAS": unrecordedReferencesPlaceholder, "PLAIN": "edited"}),
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					stateHas(map[string]string{"ALIAS": "${SECRET_TOKEN}-alias", "PLAIN": "plain"}),
+					func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						for envID, vars := range f.vars {
+							if vars["ALIAS"] != "${SECRET_TOKEN}-alias" {
+								return fmt.Errorf("environment %s stores ALIAS = %q", envID, vars["ALIAS"])
+							}
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})

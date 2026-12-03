@@ -91,6 +91,13 @@ type fakeCloud struct {
 	// -> value. Modelled as an upsert store rather than a whole-set replace,
 	// because that is what the separate /variables/delete route implies.
 	vars map[string]map[string]string
+	// varOrder is the order an environment's variables were added in. Like the
+	// real API, "set" keeps an existing key in place and adds new keys at the
+	// end in the order they were sent, and a read resolves each ${NAME} only
+	// to a variable above it. Keys a test puts in vars directly come last.
+	varOrder map[string][]string
+	// varRequests holds the keys of each "set" request, in the order sent.
+	varRequests [][]string
 	// hideVariables makes environment responses leave out
 	// environment_variables, as the API does for a token without the "View
 	// environment variables" permission.
@@ -224,6 +231,7 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 		children: map[string][]string{},
 		parents:  map[string]map[string]string{},
 		vars:     map[string]map[string]string{},
+		varOrder: map[string][]string{},
 		secrets:  newFakeSecrets(),
 
 		busy:          map[string]int{},
@@ -818,15 +826,7 @@ func (f *fakeCloud) getEnvironment(w http.ResponseWriter, r *http.Request) {
 	// The real API reports the environment's variables here -- there is no GET
 	// on /environments/{id}/variables, that route answers 405 -- so this is
 	// where the variables resource reads them back from.
-	keys := make([]string, 0, len(f.vars[id]))
-	for k := range f.vars[id] {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	vars := make([]client.EnvironmentVariable, 0, len(keys))
-	for _, k := range keys {
-		vars = append(vars, client.EnvironmentVariable{Key: k, Value: f.vars[id][k]})
-	}
+	vars := f.resolvedVariables(id)
 	env.Attributes.EnvironmentVariables = &vars
 	if f.hideVariables {
 		env.Attributes.EnvironmentVariables = nil
@@ -1033,6 +1033,48 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// fakeVariableReference is the fake's own copy of the reference pattern, so a
+// mistake in the provider's copy cannot hide in both.
+var fakeVariableReference = regexp.MustCompile(`\$\{([A-Za-z0-9_.]+)\}`)
+
+// resolvedVariables lists an environment's variables the way the API reports
+// them: in the order they were added, each ${NAME} replaced by the value of a
+// variable above it, and any other reference left as written. Call it with
+// f.mu held.
+func (f *fakeCloud) resolvedVariables(envID string) []client.EnvironmentVariable {
+	stored := f.vars[envID]
+	order := make([]string, 0, len(stored))
+	listed := make(map[string]bool, len(stored))
+	for _, k := range f.varOrder[envID] {
+		if _, ok := stored[k]; ok && !listed[k] {
+			order = append(order, k)
+			listed[k] = true
+		}
+	}
+	var rest []string
+	for k := range stored {
+		if !listed[k] {
+			rest = append(rest, k)
+		}
+	}
+	sort.Strings(rest)
+	order = append(order, rest...)
+
+	above := make(map[string]string, len(order))
+	vars := make([]client.EnvironmentVariable, 0, len(order))
+	for _, k := range order {
+		value := fakeVariableReference.ReplaceAllStringFunc(stored[k], func(ref string) string {
+			if v, ok := above[strings.TrimSuffix(strings.TrimPrefix(ref, "${"), "}")]; ok {
+				return v
+			}
+			return ref
+		})
+		above[k] = value
+		vars = append(vars, client.EnvironmentVariable{Key: k, Value: value})
+	}
+	return vars
 }
 
 func writeError(w http.ResponseWriter, status int, err error) {
