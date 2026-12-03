@@ -108,9 +108,63 @@ func TestApplicationStarterKitPlan(t *testing.T) {
 	}
 }
 
+// TestApplicationStarterKitChangePlan refuses a different starter kit on an
+// existing application. It used to plan a replacement, which destroyed the
+// application before Laravel Cloud checked the new kit: a typo deleted it, and
+// even a valid kit failed, because the old repository still exists. Removing
+// the starter kit only records the change.
+func TestApplicationStarterKitChangePlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_application.app"
+	var appID string
+	sameApplication := func(s *terraform.State) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if got := s.RootModule().Resources[addr].Primary.ID; got != appID {
+			return fmt.Errorf("application %s was replaced by %s", appID, got)
+		}
+		if _, ok := f.apps[appID]; !ok || len(f.apps) != 1 || len(f.appCreates) != 1 {
+			return fmt.Errorf("want only application %s, created once; have %d applications, %d creates", appID, len(f.apps), len(f.appCreates))
+		}
+		return nil
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: applicationConfig(baseURL, `  starter_kit = "laravel-react"`),
+				Check: func(s *terraform.State) error {
+					appID = s.RootModule().Resources[addr].Primary.ID
+					return nil
+				},
+			},
+			{
+				Config:      applicationConfig(baseURL, `  starter_kit = "laravel-cobol"`),
+				ExpectError: regexp.MustCompile(`(?s)Starter kit cannot change.*"laravel-react" starter kit`),
+			},
+			{
+				Config:      applicationConfig(baseURL, `  starter_kit = "laravel-vue"`),
+				ExpectError: regexp.MustCompile(`Starter kit cannot change`),
+			},
+			{
+				Config: applicationConfig(baseURL, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("starter_kit"), knownvalue.Null()),
+				},
+				Check: sameApplication,
+			},
+		},
+	})
+}
+
 // TestApplicationUnknownStarterKitPlan leaves the starter kit to Laravel Cloud:
-// the plan goes through, and the apply reports the API's refusal. An empty
-// string is refused at plan time, because the API would read it as no kit.
+// the plan goes through, and the apply reports the API's refusal. An empty or
+// blank value is refused at plan time: Laravel Cloud trims it and would read
+// it as no starter kit, creating the application from the repository instead.
 func TestApplicationUnknownStarterKitPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	config := applicationConfig(baseURL, `  starter_kit = "laravel-cobol"`)
@@ -129,7 +183,11 @@ func TestApplicationUnknownStarterKitPlan(t *testing.T) {
 			},
 			{
 				Config:      applicationConfig(baseURL, `  starter_kit = ""`),
-				ExpectError: regexp.MustCompile(`(?s)Invalid Attribute Value Length.*starter_kit`),
+				ExpectError: regexp.MustCompile(`(?s)starter_kit.*must name a starter kit`),
+			},
+			{
+				Config:      applicationConfig(baseURL, `  starter_kit = "   "`),
+				ExpectError: regexp.MustCompile(`(?s)starter_kit.*must name a starter kit`),
 			},
 		},
 	})

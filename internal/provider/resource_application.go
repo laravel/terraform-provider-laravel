@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -127,15 +128,20 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"laravel, laravel-react, nextjs or laravel-go. Laravel Cloud checks the value when it creates the " +
 					"application, so a starter kit it does not offer fails the apply, not the plan. repository then names a new GitHub " +
 					"repository (owner/name) to create, which must not exist yet, and source_control_provider_type must be github. " +
+					"It is used only when the application is created: on an existing application, a different starter kit is refused, " +
+					"and removing it only records the change. Remove it before a change that replaces the application, such as a new " +
+					"region, or the new application would be created from the starter kit into a repository that already exists. " +
 					"The API never reports it back, so the first plan after an import shows it being added; applying that plan only records the value.",
 				Validators: []validator.String{
 					// No fixed list: Laravel Cloud adds starter kits often, and
 					// one kept here refused new kits until the next release.
-					stringvalidator.LengthAtLeast(1),
+					// Laravel Cloud trims the value and reads an empty one as no
+					// starter kit at all.
+					stringvalidator.RegexMatches(regexp.MustCompile(`\S`), "must name a starter kit, not be empty or only whitespace"),
 					stringvalidator.ConflictsWith(path.MatchRoot("root_directory")),
 				},
 				PlanModifiers: []planmodifier.String{
-					requiresReplaceUnlessImported(),
+					starterKitPlanModifier{},
 					warnIfNotReported(),
 				},
 			},
@@ -564,6 +570,33 @@ func rootDirectoryClearedDetail(dir string) string {
 // repository with it, which then names the same-named repository on the new
 // provider. Whatever Cloud reads from the repository follows them.
 var repositorySource = followsAttributes{"repository", "source_control_provider_type"}
+
+// starterKitPlanModifier refuses a different starter kit on an existing
+// application. It used to replace the application, which destroyed it and its
+// environments before Laravel Cloud checked the new starter kit, and a
+// starter kit needs a repository that does not exist yet, while the old
+// application's repository stays. Removing the starter kit, or setting one
+// after an import, only records the value.
+type starterKitPlanModifier struct{}
+
+func (starterKitPlanModifier) Description(context.Context) string {
+	return "Refuses a different starter kit on an existing application."
+}
+
+func (m starterKitPlanModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (starterKitPlanModifier) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.StateValue.IsNull() || req.PlanValue.IsNull() || req.PlanValue.IsUnknown() || req.PlanValue.Equal(req.StateValue) {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot change",
+		fmt.Sprintf("This application was created from the %q starter kit, and a starter kit is used only when an application "+
+			"is created. To create an application from %q, add a new laravel_cloud_application with a new repository. "+
+			"To stop recording the starter kit here, remove starter_kit from the configuration.",
+			req.StateValue.ValueString(), req.PlanValue.ValueString()))
+}
 
 // rootDirectoryPlanModifier replaces the application when root_directory is
 // changed, except over a directory Laravel Cloud itself cleared, and reads it
