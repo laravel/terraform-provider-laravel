@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -250,9 +249,12 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 		}
 		refreshed[key] = types.StringValue(value)
 	}
-	if below := referencesBelow(*env.Attributes.EnvironmentVariables, state.Variables); len(below) > 0 {
-		resp.Diagnostics.AddWarning("Environment variables reference variables defined below them",
-			unresolvedReferencesDetail(state.EnvironmentID.ValueString(), below))
+	// One warning per key, attached to it, and no names in the text: the map
+	// is sensitive, so Terraform hides its keys, and a key can come from a
+	// sensitive input. The path lets Terraform point at the value instead.
+	for _, key := range referencesBelow(*env.Attributes.EnvironmentVariables, state.Variables) {
+		resp.Diagnostics.AddAttributeWarning(path.Root("variables").AtMapKey(key),
+			"Environment variable references a variable defined below it", unresolvedReferenceDetail)
 	}
 
 	logVariableKeyChanges(ctx, tflog.Debug, "Environment variables changed outside Terraform",
@@ -262,61 +264,47 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// referencesBelow finds the ${NAME} references Laravel Cloud does not resolve
-// to the variable NAME, because NAME is defined below the variable that
-// references it, or is that variable. listed is in the order the API reports,
-// which is the order the variables are defined in. It returns, for each key in
-// written whose value as written has such references, the names they
-// reference. A name the API does not list, such as a variable Laravel Cloud
-// injects, is left alone. An injected variable of a listed name can still
-// serve the reference when the application runs, so the warning says so.
-func referencesBelow(listed []client.EnvironmentVariable, written map[string]types.String) map[string][]string {
+// referencesBelow returns, sorted, the keys in written whose value as written
+// has a ${NAME} reference Laravel Cloud does not resolve to the variable NAME,
+// because NAME is defined below the variable that references it, or is that
+// variable. listed is in the order the API reports, which is the order the
+// variables are defined in. A name the API does not list, such as a variable
+// Laravel Cloud injects, is left alone. An injected variable of a listed name
+// can still serve the reference when the application runs, so the warning
+// says so.
+func referencesBelow(listed []client.EnvironmentVariable, written map[string]types.String) []string {
 	position := make(map[string]int, len(listed))
 	for i, v := range listed {
 		if _, ok := position[v.Key]; !ok {
 			position[v.Key] = i
 		}
 	}
-	below := map[string][]string{}
+	var keys []string
 	for key, value := range written {
 		at, ok := position[key]
 		if !ok || value.IsNull() || value.IsUnknown() {
 			continue
 		}
-		var names []string
 		for _, m := range variableReference.FindAllStringSubmatch(value.ValueString(), -1) {
-			if p, ok := position[m[1]]; ok && p >= at && !slices.Contains(names, m[1]) {
-				names = append(names, m[1])
+			if p, ok := position[m[1]]; ok && p >= at {
+				keys = append(keys, key)
+				break
 			}
 		}
-		if len(names) > 0 {
-			sort.Strings(names)
-			below[key] = names
-		}
-	}
-	return below
-}
-
-// unresolvedReferencesDetail explains the references referencesBelow found,
-// naming keys only.
-func unresolvedReferencesDetail(envID string, below map[string][]string) string {
-	keys := make([]string, 0, len(below))
-	for key := range below {
-		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	lines := make([]string, 0, len(keys))
-	for _, key := range keys {
-		lines = append(lines, fmt.Sprintf("  - %s references %s", key, strings.Join(below[key], ", ")))
-	}
-	return "In environment " + envID + ", these references name a variable defined below the variable that references it, " +
-		"or the variable itself, so Laravel Cloud does not resolve them to that variable:\n" + strings.Join(lines, "\n") + "\n\n" +
-		"In JavaScript, Go, Python, Ruby and Rust applications, such a reference gets the value of a variable Laravel Cloud " +
-		"injects under that name, such as APP_URL, if there is one, and an empty string otherwise " +
-		"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
-		"If a reference is meant to use the variable defined in this environment, build the value in Terraform instead, " +
-		"or remove the referencing key in one apply and add it back in the next, so that it is added below the variables it references."
+	return keys
 }
+
+// unresolvedReferenceDetail explains a warning from referencesBelow. Terraform
+// shows it at the value it is attached to, so it names no key.
+const unresolvedReferenceDetail = "This value references a variable defined below it in the environment, or the variable itself, " +
+	"so Laravel Cloud does not resolve the reference to that variable. " +
+	"In JavaScript, Go, Python, Ruby and Rust applications, such a reference gets the value of a variable Laravel Cloud " +
+	"injects under that name, such as APP_URL, if there is one, and an empty string otherwise " +
+	"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
+	"If the reference is meant to use the variable defined in this environment, build the value in Terraform instead, " +
+	"or remove this key in one apply and add it back in the next, so that it is added below the variables it references."
 
 // ModifyPlan logs how the planned variables differ from state: the keys
 // added, removed, changed, or only known during the apply. The variables are

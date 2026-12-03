@@ -45,32 +45,28 @@ func TestReferencesBelow(t *testing.T) {
 		"UNKNOWN":    types.StringUnknown(),
 		"NULL":       types.StringNull(),
 	}
-	want := map[string][]string{
-		"TO_BELOW": {"LATE", "UNMANAGED_BELOW"},
-		"SELF":     {"SELF"},
-		"LOOP_A":   {"LOOP_B"},
-	}
-	got := referencesBelow(listed, written)
-	if !reflect.DeepEqual(got, want) {
+	want := []string{"LOOP_A", "SELF", "TO_BELOW"}
+	if got := referencesBelow(listed, written); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 
-	detail := unresolvedReferencesDetail("env-1", got)
+	// Terraform shows the warning at the key it is attached to, so the text
+	// names no key, no referenced name and no value.
 	for _, line := range []string{
-		"  - LOOP_A references LOOP_B\n  - SELF references SELF\n  - TO_BELOW references LATE, UNMANAGED_BELOW\n",
+		"references a variable defined below it in the environment, or the variable itself",
 		// An injected variable of the same name serves the reference when the
 		// application runs, so the warning must not promise an empty string.
 		"a variable Laravel Cloud injects under that name, such as APP_URL, if there is one, and an empty string otherwise",
-		"If a reference is meant to use the variable defined in this environment",
+		"If the reference is meant to use the variable defined in this environment",
 		"https://laravel.com/cloud/docs/environments#referencing-other-variables",
 	} {
-		if !strings.Contains(detail, line) {
-			t.Errorf("the warning lacks %q:\n%s", line, detail)
+		if !strings.Contains(unresolvedReferenceDetail, line) {
+			t.Errorf("the warning lacks %q:\n%s", line, unresolvedReferenceDetail)
 		}
 	}
-	for _, value := range []string{"api.example.com", "late", "x${SELF}"} {
-		if strings.Contains(detail, value) {
-			t.Errorf("the warning holds the value %q:\n%s", value, detail)
+	for name := range written {
+		if strings.Contains(unresolvedReferenceDetail, name) {
+			t.Errorf("the warning names %s:\n%s", name, unresolvedReferenceDetail)
 		}
 	}
 }
