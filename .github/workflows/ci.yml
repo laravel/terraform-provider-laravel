@@ -49,25 +49,19 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
-          # A renamed file's old path counts too, so a rename can't hide a
-          # change outside the two release files.
-          if ! files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '.files[] | .filename, (.previous_filename // empty)'); then
+          if ! compare=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD"); then
             echo "::warning::Could not list the changed files, so every check runs."
             echo "release_only=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          release_only=false
-          if [ -n "$files" ]; then
-            release_only=true
-            while IFS= read -r file; do
-              case "$file" in
-                CHANGELOG.md | .release-please-manifest.json) ;;
-                *) release_only=false ;;
-              esac
-            done <<< "$files"
-          fi
+          # Decided in jq on whole paths, since a path may contain a newline.
+          # A renamed file's old path counts too, so a rename can't hide a
+          # change outside the two release files.
+          release_only=$(jq '[(.files // [])[] | .filename, (.previous_filename // empty)]
+            | length > 0 and all(. == "CHANGELOG.md" or . == ".release-please-manifest.json")' <<< "$compare") || release_only=false
+          [ "$release_only" = true ] || release_only=false
           echo "Changed files:"
-          echo "$files"
+          jq -r '(.files // [])[] | .filename' <<< "$compare"
           echo "release_only=$release_only" | tee -a "$GITHUB_OUTPUT"
 
   build:
