@@ -146,10 +146,9 @@ func TestEnvironmentVariablesNullPlan(t *testing.T) {
     ALSO   = null
 `),
 				// Terraform may print the two errors in either order.
-				// Each error points at its line, which Terraform prints; the
-				// message itself names no key.
-				ExpectError: regexp.MustCompile(`(?s)UNSET\s+= null\s+A value in variables is null.*ALSO\s+= null\s+A value in variables is null|` +
-					`ALSO\s+= null\s+A value in variables is null.*UNSET\s+= null\s+A value in variables is null`),
+				// One error for both, naming neither: see
+				// TestEnvironmentVariablesValidateNamesNoKey.
+				ExpectError: regexp.MustCompile(`(?s)Environment variables are null.*2 values in variables are null`),
 			},
 			{
 				// Nothing was written for the refused configuration.

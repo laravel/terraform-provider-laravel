@@ -69,11 +69,12 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 			"If the environment defines a variable more than once, which the API's append method allows, " +
 			"a value that references it can show a change on every plan: remove the extra definition. " +
 			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.\n\n" +
-			"The variables are sensitive, so a plan shows only that the map changes. With TF_LOG_PROVIDER=DEBUG, the provider logs " +
-			"how many keys differ between state and the plan, by kind (added, removed, changed, or only known during the apply), " +
-			"and how many a refresh finds changed outside Terraform. To log the key names as well, also set " +
-			"LARAVEL_CLOUD_LOG_VARIABLE_KEYS=true. Only do that where the logs stay private: a key name can be sensitive, " +
-			"for example when it is computed from a sensitive input. Values are never logged.",
+			"The variables are sensitive, so a plan shows only that the map changes, and the provider's warnings and errors about them " +
+			"give counts, not keys. With TF_LOG_PROVIDER=DEBUG, the provider also logs how many keys differ between state and the plan, " +
+			"by kind (added, removed, changed, or only known during the apply), and how many a refresh finds changed outside Terraform. " +
+			"To have the warnings, errors and logs name the keys as well, set LARAVEL_CLOUD_SHOW_VARIABLE_KEYS=true. " +
+			"Only do that where the output stays private: a key name can be sensitive, for example when it is computed from a sensitive input. " +
+			"Values are never shown.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -105,6 +106,11 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 // It also rejects null values. A null was sent as an empty string, which
 // Laravel Cloud stored, while state kept the null, so every plan showed a
 // change. An unknown value is fine: Terraform validates again once it is known.
+//
+// The variables map is sensitive, so these errors are not attached to it:
+// Terraform would print that part of the configuration, which can hold
+// values written inline. They name keys only when asked to; see
+// showVariableKeysEnv.
 func (r *EnvironmentVariableResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var vars types.Map
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("variables"), &vars)...)
@@ -117,22 +123,11 @@ func (r *EnvironmentVariableResource) ValidateConfig(ctx context.Context, req re
 			nulls = append(nulls, key)
 		}
 	}
-	sort.Strings(nulls)
-	for _, key := range nulls {
-		// The key stays out of the message: the map is sensitive, so Terraform
-		// hides its keys too, and a key can come from a sensitive input. The
-		// path still lets Terraform point at the value in the configuration.
-		resp.Diagnostics.AddAttributeError(
-			path.Root("variables").AtMapKey(key),
-			"Environment variable is null",
-			"A value in variables is null. Laravel Cloud stores a variable without a value as an empty string, "+
-				"so a null would show a change on every plan. Set it to \"\" for an empty value, or leave the key out, "+
-				"for example with a for expression: { for k, v in local.variables : k => v if v != null }.",
-		)
+	if len(nulls) > 0 {
+		resp.Diagnostics.AddError("Environment variables are null", nullVariablesDetail(nulls, showVariableKeyNames()))
 	}
 	if n := len(vars.Elements()); n > maxEnvironmentVariables {
-		resp.Diagnostics.AddAttributeError(
-			path.Root("variables"),
+		resp.Diagnostics.AddError(
 			"Too many environment variables",
 			fmt.Sprintf("Laravel Cloud allows at most %d variables per environment, and this configuration sets %d. "+
 				"Remove at least %d, or move related values into fewer variables. "+
@@ -250,13 +245,17 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 		}
 		refreshed[key] = types.StringValue(value)
 	}
+	// One warning for the resource, not attached to the variables: Terraform
+	// would print that part of the configuration, which can hold values
+	// written inline, and it points at the configuration while this checks
+	// the values Laravel Cloud stores.
 	if below := referencesBelow(*env.Attributes.EnvironmentVariables, state.Variables); len(below) > 0 {
 		resp.Diagnostics.AddWarning("Environment variables reference variables defined below them",
-			unresolvedReferencesDetail(state.EnvironmentID.ValueString(), below))
+			unresolvedReferencesDetail(below, showVariableKeyNames()))
 	}
 
 	logVariableKeyChanges(ctx, tflog.Debug, "Environment variables changed outside Terraform",
-		state.EnvironmentID.ValueString(), compareVariableKeys(state.Variables, refreshed), logVariableKeyNames())
+		state.EnvironmentID.ValueString(), compareVariableKeys(state.Variables, refreshed), showVariableKeyNames())
 	state.Variables = refreshed
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -297,9 +296,24 @@ func referencesBelow(listed []client.EnvironmentVariable, written map[string]typ
 	return below
 }
 
-// unresolvedReferencesDetail explains the references referencesBelow found,
-// naming keys only.
-func unresolvedReferencesDetail(envID string, below map[string][]string) string {
+// unresolvedReferencesDetail explains the references referencesBelow found. It
+// names the keys and what they reference only when names is set.
+func unresolvedReferencesDetail(below map[string][]string, names bool) string {
+	detail := fmt.Sprintf("%d values managed here, as Laravel Cloud stores them now, reference variables defined below them "+
+		"in the environment, or themselves, so Laravel Cloud does not resolve those references to the variables they name. ", len(below))
+	if len(below) == 1 {
+		detail = "One value managed here, as Laravel Cloud stores it now, references a variable defined below it in the environment, " +
+			"or the variable itself, so Laravel Cloud does not resolve that reference to the variable it names. "
+	}
+	detail += "In JavaScript, Go, Python, Ruby and Rust applications, such a reference gets the value of a variable Laravel Cloud " +
+		"injects under that name, such as APP_URL, if there is one, and an empty string otherwise " +
+		"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
+		"If a reference is meant to use the variable defined in this environment, build the value in Terraform instead, " +
+		"or remove its key in one apply and add it back in the next, so that it is added below the variables it references. " +
+		"If this plan already changes those values, check again after the apply."
+	if !names {
+		return detail + " " + showVariableKeysHint
+	}
 	keys := make([]string, 0, len(below))
 	for key := range below {
 		keys = append(keys, key)
@@ -309,20 +323,31 @@ func unresolvedReferencesDetail(envID string, below map[string][]string) string 
 	for _, key := range keys {
 		lines = append(lines, fmt.Sprintf("  - %s references %s", key, strings.Join(below[key], ", ")))
 	}
-	return "In environment " + envID + ", these references name a variable defined below the variable that references it, " +
-		"or the variable itself, so Laravel Cloud does not resolve them to that variable:\n" + strings.Join(lines, "\n") + "\n\n" +
-		"In JavaScript, Go, Python, Ruby and Rust applications, such a reference gets the value of a variable Laravel Cloud " +
-		"injects under that name, such as APP_URL, if there is one, and an empty string otherwise " +
-		"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
-		"If a reference is meant to use the variable defined in this environment, build the value in Terraform instead, " +
-		"or remove the referencing key in one apply and add it back in the next, so that it is added below the variables it references."
+	return detail + "\n\n" + strings.Join(lines, "\n")
+}
+
+// nullVariablesDetail explains the error for null values. It names the keys
+// only when names is set.
+func nullVariablesDetail(nulls []string, names bool) string {
+	detail := fmt.Sprintf("%d values in variables are null. ", len(nulls))
+	if len(nulls) == 1 {
+		detail = "One value in variables is null. "
+	}
+	detail += "Laravel Cloud stores a variable without a value as an empty string, so a null would show a change on every plan. " +
+		"Set it to \"\" for an empty value, or leave the key out, " +
+		"for example with a for expression: { for k, v in local.variables : k => v if v != null }."
+	if !names {
+		return detail + " " + showVariableKeysHint
+	}
+	sorted := slices.Sorted(slices.Values(nulls))
+	return detail + " The keys: " + strings.Join(sorted, ", ") + "."
 }
 
 // ModifyPlan logs how the planned variables differ from state: the keys
 // added, removed, changed, or only known during the apply. The variables are
 // sensitive, so the plan shows only that the map changes, not which keys do.
 func (r *EnvironmentVariableResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	resp.Diagnostics.Append(logPlannedVariableKeys(ctx, req, tflog.Debug, logVariableKeyNames())...)
+	resp.Diagnostics.Append(logPlannedVariableKeys(ctx, req, tflog.Debug, showVariableKeyNames())...)
 }
 
 // logPlannedVariableKeys does ModifyPlan's logging with log, which is
@@ -395,14 +420,19 @@ func compareVariableKeys(prior, next map[string]types.String) variableKeyChanges
 	return c
 }
 
-// logVariableKeysEnv turns on logging the names of the variables that
-// change. A name can be sensitive, for example when it is computed from a
-// sensitive input, so the logs carry only counts unless it is set.
-const logVariableKeysEnv = "LARAVEL_CLOUD_LOG_VARIABLE_KEYS"
+// showVariableKeysEnv makes the provider name the variables in its warnings,
+// errors and debug logs. The variables map is sensitive, and a key name can
+// be too, for example when it is computed from a sensitive input, so without
+// it they carry only counts.
+const showVariableKeysEnv = "LARAVEL_CLOUD_SHOW_VARIABLE_KEYS"
 
-// logVariableKeyNames reports whether logVariableKeysEnv is set to true.
-func logVariableKeyNames() bool {
-	on, err := strconv.ParseBool(os.Getenv(logVariableKeysEnv))
+// showVariableKeysHint tells how to see the keys a message leaves out.
+const showVariableKeysHint = "To see which keys, run Terraform again with " + showVariableKeysEnv + "=true. " +
+	"Only do that where the output stays private: a key name can be sensitive, for example when it is computed from a sensitive input."
+
+// showVariableKeyNames reports whether showVariableKeysEnv is set to true.
+func showVariableKeyNames() bool {
+	on, err := strconv.ParseBool(os.Getenv(showVariableKeysEnv))
 	return err == nil && on
 }
 
@@ -427,7 +457,7 @@ func logVariableKeyChanges(ctx context.Context, log func(context.Context, string
 	}
 	fields["environment_id"] = envID
 	if !names {
-		msg += "; set " + logVariableKeysEnv + "=true to log the key names"
+		msg += "; set " + showVariableKeysEnv + "=true to log the key names"
 	}
 	log(ctx, msg, fields)
 }
