@@ -93,12 +93,15 @@ func (r *EnvironmentVariableResource) ValidateConfig(ctx context.Context, req re
 	}
 	sort.Strings(nulls)
 	for _, key := range nulls {
+		// The key stays out of the message: the map is sensitive, so Terraform
+		// hides its keys too, and a key can come from a sensitive input. The
+		// path still lets Terraform point at the value in the configuration.
 		resp.Diagnostics.AddAttributeError(
 			path.Root("variables").AtMapKey(key),
 			"Environment variable is null",
-			fmt.Sprintf("The value of %s is null. Laravel Cloud stores a variable without a value as an empty string, "+
+			"A value in variables is null. Laravel Cloud stores a variable without a value as an empty string, "+
 				"so a null would show a change on every plan. Set it to \"\" for an empty value, or leave the key out, "+
-				"for example with a for expression: { for k, v in local.variables : k => v if v != null }.", key),
+				"for example with a for expression: { for k, v in local.variables : k => v if v != null }.",
 		)
 	}
 	if n := len(vars.Elements()); n > maxEnvironmentVariables {

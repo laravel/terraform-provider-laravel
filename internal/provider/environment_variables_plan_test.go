@@ -144,8 +144,10 @@ func TestEnvironmentVariablesNullPlan(t *testing.T) {
     ALSO   = null
 `),
 				// Terraform may print the two errors in either order.
-				ExpectError: regexp.MustCompile(`(?s)The value of UNSET is null.*The value of ALSO is null|` +
-					`The value of ALSO is null.*The value of UNSET is null`),
+				// Each error points at its line, which Terraform prints; the
+				// message itself names no key.
+				ExpectError: regexp.MustCompile(`(?s)UNSET\s+= null\s+A value in variables is null.*ALSO\s+= null\s+A value in variables is null|` +
+					`ALSO\s+= null\s+A value in variables is null.*UNSET\s+= null\s+A value in variables is null`),
 			},
 			{
 				// Nothing was written for the refused configuration.
