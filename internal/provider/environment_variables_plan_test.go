@@ -104,6 +104,65 @@ func TestEnvironmentVariablesLimitPlan(t *testing.T) {
 	})
 }
 
+// TestEnvironmentVariablesNullPlan checks that a null value fails at plan
+// time. It used to be sent as an empty string, which Laravel Cloud stored,
+// while state kept the null, so every plan showed a change. An empty string
+// and a value only known during the apply still work.
+func TestEnvironmentVariablesNullPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	valid := environmentVariablesConfig(baseURL, `
+    EMPTY  = ""
+    APP_ID = laravel_cloud_application.app.id
+`)
+	expectStored := func(want map[string]string) func(*terraform.State) error {
+		return func(s *terraform.State) error {
+			appID := s.RootModule().Resources["laravel_cloud_application.app"].Primary.ID
+			want["APP_ID"] = appID
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for envID, vars := range f.vars {
+				if fmt.Sprint(vars) != fmt.Sprint(want) {
+					return fmt.Errorf("environment %s has %v, want %v", envID, vars, want)
+				}
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// APP_ID is unknown when this is planned. The step fails if
+				// the plan after the apply is not empty.
+				Config: valid,
+				Check:  expectStored(map[string]string{"EMPTY": ""}),
+			},
+			{
+				Config: environmentVariablesConfig(baseURL, `
+    EMPTY  = ""
+    APP_ID = laravel_cloud_application.app.id
+    UNSET  = null
+    ALSO   = null
+`),
+				// Terraform may print the two errors in either order.
+				// Each error points at its line, which Terraform prints; the
+				// message itself names no key.
+				ExpectError: regexp.MustCompile(`(?s)UNSET\s+= null\s+A value in variables is null.*ALSO\s+= null\s+A value in variables is null|` +
+					`ALSO\s+= null\s+A value in variables is null.*UNSET\s+= null\s+A value in variables is null`),
+			},
+			{
+				// Nothing was written for the refused configuration.
+				Config: valid,
+				Check:  expectStored(map[string]string{"EMPTY": ""}),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
 // numberedVariables is a for expression for a variables map with n keys,
 // TFACC_VAR_000 upwards.
 func numberedVariables(n int) string {

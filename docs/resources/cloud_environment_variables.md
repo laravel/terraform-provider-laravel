@@ -55,7 +55,7 @@ resource "laravel_cloud_environment_variables" "example" {
 ### Required
 
 - `environment_id` (String) Environment ID.
-- `variables` (Map of String, Sensitive) Map of environment variable key-value pairs. Removing a key deletes that variable from the environment. Laravel Cloud stores at most 210 variables per environment, including variables set outside Terraform.
+- `variables` (Map of String, Sensitive) Map of environment variable key-value pairs. Removing a key deletes that variable from the environment. Laravel Cloud stores at most 210 variables per environment, including variables set outside Terraform. A value cannot be null: use "" for an empty value, or leave the key out.
 
 ### Read-Only
 
