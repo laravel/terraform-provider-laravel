@@ -9,6 +9,21 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.11.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.10.1...v1.11.0) (2026-12-03)
+
+
+### Features
+
+* log how a plan changes environment variables, without their values ([#74](https://github.com/laravel/terraform-provider-laravel/issues/74)) ([e63e440](https://github.com/laravel/terraform-provider-laravel/commit/e63e4409f8526c3976765f41ecdded6195a2884d))
+
+
+### Bug Fixes
+
+* accept every starter kit Laravel Cloud offers ([#71](https://github.com/laravel/terraform-provider-laravel/issues/71)) ([9b9cbee](https://github.com/laravel/terraform-provider-laravel/commit/9b9cbee80d94ef81b649ee76892cfd9c967591e9))
+* name environment variables in warnings and errors only when asked ([#76](https://github.com/laravel/terraform-provider-laravel/issues/76)) ([9e15820](https://github.com/laravel/terraform-provider-laravel/commit/9e15820fc02e45714139428c609b36278746428d))
+* refuse null environment variable values at plan time ([#73](https://github.com/laravel/terraform-provider-laravel/issues/73)) ([64162e8](https://github.com/laravel/terraform-provider-laravel/commit/64162e82a22378ad6e790d40f01b4111b76c23b8))
+* stop showing a change for environment variables that reference others ([#72](https://github.com/laravel/terraform-provider-laravel/issues/72)) ([408e419](https://github.com/laravel/terraform-provider-laravel/commit/408e41995ed8bb64965996e14da0e328597008b0))
+
 ## [1.10.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.10.0...v1.10.1) (2026-12-03)
 
 
