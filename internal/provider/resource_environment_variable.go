@@ -5,23 +5,28 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
 var (
 	_ resource.Resource                   = &EnvironmentVariableResource{}
 	_ resource.ResourceWithValidateConfig = &EnvironmentVariableResource{}
+	_ resource.ResourceWithModifyPlan     = &EnvironmentVariableResource{}
 )
 
 // maxEnvironmentVariables is the most variables Laravel Cloud stores in one
@@ -63,7 +68,12 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 			"which can hold the values of other variables; the plan still shows the change, and the apply writes the configured value again. " +
 			"If the environment defines a variable more than once, which the API's append method allows, " +
 			"a value that references it can show a change on every plan: remove the extra definition. " +
-			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.",
+			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.\n\n" +
+			"The variables are sensitive, so a plan shows only that the map changes. With TF_LOG_PROVIDER=DEBUG, the provider logs " +
+			"how many keys differ between state and the plan, by kind (added, removed, changed, or only known during the apply), " +
+			"and how many a refresh finds changed outside Terraform. To log the key names as well, also set " +
+			"LARAVEL_CLOUD_LOG_VARIABLE_KEYS=true. Only do that where the logs stay private: a key name can be sensitive, " +
+			"for example when it is computed from a sensitive input. Values are never logged.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -244,6 +254,9 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 		resp.Diagnostics.AddWarning("Environment variables reference variables defined below them",
 			unresolvedReferencesDetail(state.EnvironmentID.ValueString(), below))
 	}
+
+	logVariableKeyChanges(ctx, tflog.Debug, "Environment variables changed outside Terraform",
+		state.EnvironmentID.ValueString(), compareVariableKeys(state.Variables, refreshed), logVariableKeyNames())
 	state.Variables = refreshed
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
@@ -303,6 +316,120 @@ func unresolvedReferencesDetail(envID string, below map[string][]string) string 
 		"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
 		"If a reference is meant to use the variable defined in this environment, build the value in Terraform instead, " +
 		"or remove the referencing key in one apply and add it back in the next, so that it is added below the variables it references."
+}
+
+// ModifyPlan logs how the planned variables differ from state: the keys
+// added, removed, changed, or only known during the apply. The variables are
+// sensitive, so the plan shows only that the map changes, not which keys do.
+func (r *EnvironmentVariableResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	resp.Diagnostics.Append(logPlannedVariableKeys(ctx, req, tflog.Debug, logVariableKeyNames())...)
+}
+
+// logPlannedVariableKeys does ModifyPlan's logging with log, which is
+// tflog.Debug outside tests, and with key names only if names is set.
+// Creating, destroying and replacing write or delete every key, which the
+// plan already says, so they log nothing. A new environment_id replaces the
+// resource; the framework does not pass that attribute's replacement to this
+// hook, so the IDs are compared. A replacement Terraform decides on its own,
+// such as with -replace or replace_triggered_by, is not visible here at all,
+// so the message only claims to compare the two maps.
+func logPlannedVariableKeys(ctx context.Context, req resource.ModifyPlanRequest, log func(context.Context, string, ...map[string]any), names bool) diag.Diagnostics {
+	var diags diag.Diagnostics
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return diags
+	}
+	var envID, plannedEnvID types.String
+	var prior map[string]types.String
+	var planned types.Map
+	diags.Append(req.State.GetAttribute(ctx, path.Root("environment_id"), &envID)...)
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("environment_id"), &plannedEnvID)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("variables"), &prior)...)
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("variables"), &planned)...)
+	if diags.HasError() || !plannedEnvID.Equal(envID) {
+		return diags
+	}
+	if planned.IsUnknown() {
+		log(ctx, "Environment variables are only known during the apply, so which keys change is not known yet",
+			map[string]any{"environment_id": envID.ValueString()})
+		return diags
+	}
+	var next map[string]types.String
+	diags.Append(planned.ElementsAs(ctx, &next, false)...)
+	if diags.HasError() {
+		return diags
+	}
+	logVariableKeyChanges(ctx, log, "Environment variables that differ between state and the plan (if Terraform replaces the resource, it writes every key)",
+		envID.ValueString(), compareVariableKeys(prior, next), names)
+	return diags
+}
+
+// variableKeyChanges names the keys that differ between two sets of
+// variables. It holds names only, because the values are sensitive.
+type variableKeyChanges struct {
+	added, removed, changed, unknown []string
+}
+
+// compareVariableKeys compares next with prior. A key only in next is added,
+// whatever its value; a key in both whose next value is unknown is unknown.
+func compareVariableKeys(prior, next map[string]types.String) variableKeyChanges {
+	var c variableKeyChanges
+	for key, value := range next {
+		before, ok := prior[key]
+		switch {
+		case !ok:
+			c.added = append(c.added, key)
+		case value.IsUnknown():
+			c.unknown = append(c.unknown, key)
+		case !value.Equal(before):
+			c.changed = append(c.changed, key)
+		}
+	}
+	for key := range prior {
+		if _, ok := next[key]; !ok {
+			c.removed = append(c.removed, key)
+		}
+	}
+	for _, keys := range [][]string{c.added, c.removed, c.changed, c.unknown} {
+		sort.Strings(keys)
+	}
+	return c
+}
+
+// logVariableKeysEnv turns on logging the names of the variables that
+// change. A name can be sensitive, for example when it is computed from a
+// sensitive input, so the logs carry only counts unless it is set.
+const logVariableKeysEnv = "LARAVEL_CLOUD_LOG_VARIABLE_KEYS"
+
+// logVariableKeyNames reports whether logVariableKeysEnv is set to true.
+func logVariableKeyNames() bool {
+	on, err := strconv.ParseBool(os.Getenv(logVariableKeysEnv))
+	return err == nil && on
+}
+
+// logVariableKeyChanges logs, with log, which is tflog.Debug outside tests,
+// how many keys of each kind c holds, and with names also the keys. It never
+// logs a value, and logs nothing when c is empty.
+func logVariableKeyChanges(ctx context.Context, log func(context.Context, string, ...map[string]any), msg, envID string, c variableKeyChanges, names bool) {
+	fields := map[string]any{}
+	for kind, keys := range map[string][]string{
+		"added": c.added, "removed": c.removed, "changed": c.changed, "unknown_until_apply": c.unknown,
+	} {
+		if len(keys) == 0 {
+			continue
+		}
+		fields[kind] = len(keys)
+		if names {
+			fields[kind+"_keys"] = keys
+		}
+	}
+	if len(fields) == 0 {
+		return
+	}
+	fields["environment_id"] = envID
+	if !names {
+		msg += "; set " + logVariableKeysEnv + "=true to log the key names"
+	}
+	log(ctx, msg, fields)
 }
 
 func (r *EnvironmentVariableResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
