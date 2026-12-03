@@ -203,7 +203,7 @@ func TestLogVariableKeyChanges(t *testing.T) {
 				if !reflect.DeepEqual(logged, want) {
 					t.Fatalf("logged %v, want %v", logged, want)
 				}
-				if hint := strings.Contains(messages[0], logVariableKeysEnv+"=true"); hint == names {
+				if hint := strings.Contains(messages[0], showVariableKeysEnv+"=true"); hint == names {
 					t.Fatalf("message %q: the hint to log key names belongs only in logs without them", messages[0])
 				}
 				out, err := json.Marshal(logged)
@@ -225,11 +225,11 @@ func TestLogVariableKeyChanges(t *testing.T) {
 	}
 }
 
-func TestLogVariableKeyNames(t *testing.T) {
+func TestShowVariableKeyNames(t *testing.T) {
 	for value, want := range map[string]bool{"": false, "true": true, "1": true, "TRUE": true, "false": false, "0": false, "yes": false} {
-		t.Setenv(logVariableKeysEnv, value)
-		if got := logVariableKeyNames(); got != want {
-			t.Errorf("%s=%q: got %t, want %t", logVariableKeysEnv, value, got, want)
+		t.Setenv(showVariableKeysEnv, value)
+		if got := showVariableKeyNames(); got != want {
+			t.Errorf("%s=%q: got %t, want %t", showVariableKeysEnv, value, got, want)
 		}
 	}
 }
