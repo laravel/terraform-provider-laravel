@@ -1,10 +1,13 @@
 package provider
 
 import (
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
 func TestResolveVariableReferences(t *testing.T) {
@@ -21,6 +24,50 @@ func TestResolveVariableReferences(t *testing.T) {
 	} {
 		if got := resolveVariableReferences(value, vars); got != want {
 			t.Errorf("resolveVariableReferences(%q) = %q, want %q", value, got, want)
+		}
+	}
+}
+
+func TestReferencesBelow(t *testing.T) {
+	listed := []client.EnvironmentVariable{
+		{Key: "HOST"}, {Key: "ABOVE_ONLY"}, {Key: "TO_BELOW"}, {Key: "SELF"}, {Key: "LOOP_A"},
+		{Key: "LOOP_B"}, {Key: "UNMANAGED_BELOW"}, {Key: "LATE"},
+	}
+	written := map[string]types.String{
+		"HOST":       types.StringValue("api.example.com"),
+		"ABOVE_ONLY": types.StringValue("https://${HOST}/${APP_URL}/${NOT_LISTED}"),
+		"TO_BELOW":   types.StringValue("${LATE}-${HOST}-${UNMANAGED_BELOW}-${LATE}"),
+		"SELF":       types.StringValue("x${SELF}"),
+		"LOOP_A":     types.StringValue("${LOOP_B}"),
+		"LOOP_B":     types.StringValue("${LOOP_A}"),
+		"LATE":       types.StringValue("late"),
+		"NOT_LISTED": types.StringValue("${LATE}"),
+		"UNKNOWN":    types.StringUnknown(),
+		"NULL":       types.StringNull(),
+	}
+	want := map[string][]string{
+		"TO_BELOW": {"LATE", "UNMANAGED_BELOW"},
+		"SELF":     {"SELF"},
+		"LOOP_A":   {"LOOP_B"},
+	}
+	got := referencesBelow(listed, written)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	detail := unresolvedReferencesDetail("env-1", got)
+	for _, line := range []string{
+		"  - LOOP_A references LOOP_B\n  - SELF references SELF\n  - TO_BELOW references LATE, UNMANAGED_BELOW\n",
+		"empty string",
+		"https://laravel.com/cloud/docs/environments#referencing-other-variables",
+	} {
+		if !strings.Contains(detail, line) {
+			t.Errorf("the warning lacks %q:\n%s", line, detail)
+		}
+	}
+	for _, value := range []string{"api.example.com", "late", "x${SELF}"} {
+		if strings.Contains(detail, value) {
+			t.Errorf("the warning holds the value %q:\n%s", value, detail)
 		}
 	}
 }

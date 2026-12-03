@@ -208,8 +208,8 @@ func TestEnvironmentVariablesReferencesPlan(t *testing.T) {
 %s`, serviceName, extra))
 	}
 
-	// expectResolved checks what the application gets, which is what the API
-	// reports.
+	// expectResolved checks the values as the API reports them, references
+	// resolved.
 	expectResolved := func(want map[string]string) func(*terraform.State) error {
 		return func(*terraform.State) error {
 			f.mu.Lock()

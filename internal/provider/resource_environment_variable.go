@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -54,6 +55,8 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 			"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
 			"Keys this resource adds are sent after the keys they reference in the same map, but a key that already exists keeps its place, " +
 			"so a reference from an existing key to a key added later does not resolve. " +
+			"A reference that does not resolve gives JavaScript, Go, Python, Ruby and Rust applications an empty string in its place, " +
+			"and Terraform warns on each refresh while a value managed here references a variable defined below it. " +
 			"Terraform compares the value as written, so a resolved reference does not show as a change. " +
 			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.",
 		Attributes: map[string]schema.Attribute{
@@ -200,9 +203,66 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 		}
 		refreshed[key] = types.StringValue(value)
 	}
+	if below := referencesBelow(*env.Attributes.EnvironmentVariables, state.Variables); len(below) > 0 {
+		resp.Diagnostics.AddWarning("Environment variable references do not resolve",
+			unresolvedReferencesDetail(state.EnvironmentID.ValueString(), below))
+	}
 	state.Variables = refreshed
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+}
+
+// referencesBelow finds the ${NAME} references Laravel Cloud leaves unresolved
+// because NAME is defined below the variable that references it, or is that
+// variable. listed is in the order the API reports, which is the order the
+// variables are defined in. It returns, for each key in written whose value
+// as written has such references, the names they reference. A name the API
+// does not list, such as a variable Laravel Cloud injects, is left alone.
+func referencesBelow(listed []client.EnvironmentVariable, written map[string]types.String) map[string][]string {
+	position := make(map[string]int, len(listed))
+	for i, v := range listed {
+		if _, ok := position[v.Key]; !ok {
+			position[v.Key] = i
+		}
+	}
+	below := map[string][]string{}
+	for key, value := range written {
+		at, ok := position[key]
+		if !ok || value.IsNull() || value.IsUnknown() {
+			continue
+		}
+		var names []string
+		for _, m := range variableReference.FindAllStringSubmatch(value.ValueString(), -1) {
+			if p, ok := position[m[1]]; ok && p >= at && !slices.Contains(names, m[1]) {
+				names = append(names, m[1])
+			}
+		}
+		if len(names) > 0 {
+			sort.Strings(names)
+			below[key] = names
+		}
+	}
+	return below
+}
+
+// unresolvedReferencesDetail explains the references referencesBelow found,
+// naming keys only.
+func unresolvedReferencesDetail(envID string, below map[string][]string) string {
+	keys := make([]string, 0, len(below))
+	for key := range below {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, len(keys))
+	for _, key := range keys {
+		lines = append(lines, fmt.Sprintf("  - %s references %s", key, strings.Join(below[key], ", ")))
+	}
+	return "In environment " + envID + ", these references name a variable defined below the variable that references it, " +
+		"or the variable itself, so Laravel Cloud does not resolve them:\n" + strings.Join(lines, "\n") + "\n\n" +
+		"JavaScript, Go, Python, Ruby and Rust applications get an empty string in their place " +
+		"(see https://laravel.com/cloud/docs/environments#referencing-other-variables). " +
+		"To fix it, build the value in Terraform instead, or remove the referencing key in one apply and add it back in the next, " +
+		"so that it is added below the variables it references."
 }
 
 func (r *EnvironmentVariableResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -317,18 +377,15 @@ func variablesInReferenceOrder(vars map[string]types.String) []string {
 	}
 	sort.Strings(keys)
 
-	const (
-		visiting = 1
-		done     = 2
-	)
-	seen := make(map[string]int, len(keys))
+	// A key is marked when the walk reaches it, so a loop ends where it began.
+	seen := make(map[string]bool, len(keys))
 	ordered := make([]string, 0, len(keys))
 	var visit func(key string)
 	visit = func(key string) {
-		if seen[key] != 0 {
+		if seen[key] {
 			return
 		}
-		seen[key] = visiting
+		seen[key] = true
 		var refs []string
 		for _, m := range variableReference.FindAllStringSubmatch(vars[key].ValueString(), -1) {
 			if _, ok := vars[m[1]]; ok {
@@ -339,7 +396,6 @@ func variablesInReferenceOrder(vars map[string]types.String) []string {
 		for _, ref := range refs {
 			visit(ref)
 		}
-		seen[key] = done
 		ordered = append(ordered, key)
 	}
 	for _, k := range keys {
