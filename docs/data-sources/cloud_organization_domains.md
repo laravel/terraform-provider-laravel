@@ -43,7 +43,7 @@ Read-Only:
 - `created_at` (String) When the domain was added to the organization.
 - `id` (String) Domain ID.
 - `name` (String) Domain name, such as `example.com`.
-- `nameservers_verified_at` (String) When the domain was confirmed to point at Laravel Cloud's nameservers. Null until it is: records added before then are not served.
+- `nameservers_verified_at` (String) When Laravel Cloud confirmed that a domain registered elsewhere points at its nameservers. Null until then, and always null for a domain bought through Laravel Cloud, whose nameservers Laravel Cloud sets itself.
 - `registration` (Attributes) The registration of a domain bought through Laravel Cloud. Null for an external domain. (see [below for nested schema](#nestedatt--domains--registration))
 - `source` (String) `registered` for a domain bought through Laravel Cloud, or `external` for one registered elsewhere.
 

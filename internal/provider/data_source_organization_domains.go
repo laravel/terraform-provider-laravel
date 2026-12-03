@@ -79,8 +79,9 @@ func (d *OrganizationDomainsDataSource) Schema(_ context.Context, _ datasource.S
 						},
 						"nameservers_verified_at": schema.StringAttribute{
 							Computed: true,
-							Description: "When the domain was confirmed to point at Laravel Cloud's nameservers. Null " +
-								"until it is: records added before then are not served.",
+							Description: "When Laravel Cloud confirmed that a domain registered elsewhere points at its " +
+								"nameservers. Null until then, and always null for a domain bought through Laravel Cloud, " +
+								"whose nameservers Laravel Cloud sets itself.",
 						},
 						"registration": schema.SingleNestedAttribute{
 							Computed:    true,
