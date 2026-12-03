@@ -71,36 +71,74 @@ func TestApplicationRootDirectoryPlan(t *testing.T) {
 }
 
 // TestApplicationStarterKitPlan sends starter_kit on create only. The API never
-// reports it, so the configured value is what state keeps.
+// reports it, so the configured value is what state keeps. The newer kits
+// must get through too: the provider used to refuse any kit it didn't list.
 func TestApplicationStarterKitPlan(t *testing.T) {
+	for _, kit := range []string{"laravel-react", "laravel-rust", "laravel-go", "agent-kit"} {
+		t.Run(kit, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			addr := "laravel_cloud_application.app"
+			config := applicationConfig(baseURL, fmt.Sprintf("  starter_kit = %q", kit))
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{
+						Config: config,
+						ConfigStateChecks: []statecheck.StateCheck{
+							statecheck.ExpectKnownValue(addr, tfjsonpath.New("starter_kit"), knownvalue.StringExact(kit)),
+						},
+						Check: func(*terraform.State) error {
+							f.mu.Lock()
+							defer f.mu.Unlock()
+							last := f.appCreates[len(f.appCreates)-1]
+							if last.StarterKit == nil || *last.StarterKit != kit {
+								return fmt.Errorf("starter_kit was not sent on create: %+v", last)
+							}
+							return nil
+						},
+					},
+					{
+						Config:           config,
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestApplicationUnknownStarterKitPlan leaves the starter kit to Laravel Cloud:
+// the plan goes through, and the apply reports the API's refusal. An empty
+// string is refused at plan time, because the API would read it as no kit.
+func TestApplicationUnknownStarterKitPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
-	addr := "laravel_cloud_application.app"
-	config := applicationConfig(baseURL, `  starter_kit = "laravel-react"`)
+	config := applicationConfig(baseURL, `  starter_kit = "laravel-cobol"`)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config: config,
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(addr, tfjsonpath.New("starter_kit"), knownvalue.StringExact("laravel-react")),
-				},
-				Check: func(*terraform.State) error {
-					f.mu.Lock()
-					defer f.mu.Unlock()
-					last := f.appCreates[len(f.appCreates)-1]
-					if last.StarterKit == nil || *last.StarterKit != "laravel-react" {
-						return fmt.Errorf("starter_kit was not sent on create: %+v", last)
-					}
-					return nil
-				},
+				Config:             config,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
 			},
 			{
-				Config:           config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Config:      config,
+				ExpectError: regexp.MustCompile(`status 422.*The\s+selected\s+starter\s+kit\s+is\s+not\s+available`),
+			},
+			{
+				Config:      applicationConfig(baseURL, `  starter_kit = ""`),
+				ExpectError: regexp.MustCompile(`(?s)Invalid Attribute Value Length.*starter_kit`),
 			},
 		},
 	})
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := len(f.apps); n != 0 {
+		t.Fatalf("a refused starter kit left %d applications behind", n)
+	}
 }
 
 // TestApplicationStarterKitConflictPlan rejects a starter kit combined with a root

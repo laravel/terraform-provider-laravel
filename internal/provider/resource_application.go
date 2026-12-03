@@ -123,14 +123,15 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 			"starter_kit": schema.StringAttribute{
 				Optional: true,
-				Description: "Create the repository from a starter kit instead of using an existing one: laravel, " +
-					"laravel-react, laravel-vue, laravel-livewire, laravel-svelte, nextjs, nuxt, express, go, django, " +
-					"fastapi, rails or astro. repository then names a new GitHub repository (owner/name) to create, " +
-					"which must not exist yet, and source_control_provider_type must be github. " +
+				Description: "Create the repository from a starter kit instead of using an existing one, for example " +
+					"laravel, laravel-react, nextjs or laravel-go. Laravel Cloud checks the value when it creates the " +
+					"application, so a starter kit it does not offer fails the apply, not the plan. repository then names a new GitHub " +
+					"repository (owner/name) to create, which must not exist yet, and source_control_provider_type must be github. " +
 					"The API never reports it back, so the first plan after an import shows it being added; applying that plan only records the value.",
 				Validators: []validator.String{
-					stringvalidator.OneOf("laravel", "laravel-react", "laravel-vue", "laravel-livewire", "laravel-svelte",
-						"nextjs", "nuxt", "express", "go", "django", "fastapi", "rails", "astro"),
+					// No fixed list: Laravel Cloud adds starter kits often, and
+					// one kept here refused new kits until the next release.
+					stringvalidator.LengthAtLeast(1),
 					stringvalidator.ConflictsWith(path.MatchRoot("root_directory")),
 				},
 				PlanModifiers: []planmodifier.String{
