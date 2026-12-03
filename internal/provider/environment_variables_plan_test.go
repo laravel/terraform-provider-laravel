@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -294,6 +295,94 @@ func TestEnvironmentVariablesReferencesPlan(t *testing.T) {
 				// not only those above, showed a change on every plan here.
 				Config: config("renamed", `    NOT_DEFINED = "defined now"`),
 				Check:  expectResolved(map[string]string{"D_MIXED": "${NOT_DEFINED}-api.example.com"}),
+			},
+		},
+	})
+}
+
+// TestEnvironmentVariablesReferenceSecretPlan keeps another variable's value
+// out of state. ALIAS references SECRET_TOKEN, which is set outside
+// Terraform, so Laravel Cloud reports ALIAS with the secret in it. While the
+// value as written resolves to that, state keeps the value as written; when
+// it changes outside Terraform, state records a placeholder, not the reported
+// value. A value without references still records what Laravel Cloud reports.
+func TestEnvironmentVariablesReferenceSecretPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_environment_variables.vars"
+	const secret = "s3cr3t-token"
+	config := environmentVariablesConfig(baseURL, `
+    ALIAS = "$${SECRET_TOKEN}-alias"
+    PLAIN = "plain"
+`)
+	stateHas := func(want map[string]string) func(*terraform.State) error {
+		return func(s *terraform.State) error {
+			attrs := s.RootModule().Resources[addr].Primary.Attributes
+			for k, v := range attrs {
+				if strings.Contains(v, secret) {
+					return fmt.Errorf("state holds the secret in %s", k)
+				}
+			}
+			for key, w := range want {
+				if got := attrs["variables."+key]; got != w {
+					return fmt.Errorf("state has %s = %q, want %q", key, got, w)
+				}
+			}
+			return nil
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config},
+			{
+				// The secret is set outside Terraform, above ALIAS.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for envID, vars := range f.vars {
+						vars["SECRET_TOKEN"] = secret
+						f.varOrder[envID] = append([]string{"SECRET_TOKEN"}, f.varOrder[envID]...)
+					}
+				},
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: stateHas(map[string]string{"ALIAS": "${SECRET_TOKEN}-alias"}),
+			},
+			{
+				// Both values change outside Terraform.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for _, vars := range f.vars {
+						vars["ALIAS"] = "${SECRET_TOKEN}-edited"
+						vars["PLAIN"] = "edited"
+					}
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check:              stateHas(map[string]string{"ALIAS": unrecordedReferencesPlaceholder, "PLAIN": "edited"}),
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.ComposeTestCheckFunc(
+					stateHas(map[string]string{"ALIAS": "${SECRET_TOKEN}-alias", "PLAIN": "plain"}),
+					func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						for envID, vars := range f.vars {
+							if vars["ALIAS"] != "${SECRET_TOKEN}-alias" {
+								return fmt.Errorf("environment %s stores ALIAS = %q", envID, vars["ALIAS"])
+							}
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})

@@ -59,6 +59,8 @@ func (r *EnvironmentVariableResource) Schema(_ context.Context, _ resource.Schem
 			"Ruby and Rust applications, such a reference gets the value of a variable Laravel Cloud injects under that name, if there is one, " +
 			"and an empty string otherwise. " +
 			"Terraform compares the value as written, so a resolved reference does not show as a change. " +
+			"When a value with references changes outside Terraform, state records a placeholder rather than the value Laravel Cloud reports, " +
+			"which can hold the values of other variables; the plan still shows the change, and the apply writes the configured value again. " +
 			"If the environment defines a variable more than once, which the API's append method allows, " +
 			"a value that references it can show a change on every plan: remove the extra definition. " +
 			"To build a value from other values in this map, it is simpler to build it in Terraform, for example with a local value.",
@@ -202,6 +204,15 @@ func (r *EnvironmentVariableResource) Read(ctx context.Context, req resource.Rea
 		}
 		if keepWritten[key] {
 			refreshed[key] = prior
+			continue
+		}
+		// The value as written references other variables but no longer
+		// resolves to what Laravel Cloud reports. The reported value can hold
+		// another variable's value, such as a secret set outside Terraform,
+		// so it stays out of state and saved plans. The placeholder still
+		// shows the change, and the next apply writes the configured value.
+		if variableReference.MatchString(prior.ValueString()) {
+			refreshed[key] = types.StringValue(unrecordedReferencesPlaceholder)
 			continue
 		}
 		refreshed[key] = types.StringValue(value)
@@ -353,6 +364,12 @@ func (r *EnvironmentVariableResource) setVariables(ctx context.Context, envID st
 	})
 	return err
 }
+
+// unrecordedReferencesPlaceholder is what state records for a value with
+// references that changed outside Terraform, instead of the value Laravel
+// Cloud reports. It has no reference, so it never equals a configured value
+// that has one.
+const unrecordedReferencesPlaceholder = "(changed outside Terraform; not recorded because the value references other variables)"
 
 // variableReference matches a ${NAME} reference to another variable.
 var variableReference = regexp.MustCompile(`\$\{([A-Za-z0-9_.]+)\}`)
