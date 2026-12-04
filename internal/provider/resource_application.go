@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
@@ -108,18 +109,26 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"source_control_provider_type": schema.StringAttribute{
 				Optional: true,
 				Computed: true,
-				Description: "Source control provider of the application's repository (github, gitlab, gitlab_self_hosted, " +
-					"or bitbucket). Becomes required by the API on March 9, 2026. Set, it goes with every repository change, " +
+				Description: "Source control provider of the application's repository: github, github_enterprise, gitlab, " +
+					"gitlab_self_hosted or bitbucket. Laravel Cloud checks the value, so a provider it does not accept fails " +
+					"the apply, not the plan. Set, it goes with every repository change, " +
 					"and the API token's creator must have connected that provider. Leave unset to let Laravel Cloud find the " +
 					"repository through the organization's connections and record the provider it reports. " +
-					"Changing it points the application at the repository of the same name on the other provider.",
+					"Changing it points the application at the repository of the same name on the other provider. " +
+					"It cannot change in the same plan as a change that replaces the application, such as a new region: " +
+					"apply it on its own first.",
 				Validators: []validator.String{
-					stringvalidator.OneOf("github", "gitlab", "gitlab_self_hosted", "bitbucket"),
+					// No fixed list: Laravel Cloud adds providers, and one kept
+					// here refused them until the next release. Laravel Cloud
+					// trims the value and reports it trimmed, so padding would
+					// show a change on every plan.
+					stringvalidator.RegexMatches(regexp.MustCompile(`^\S+$`), "must name a source control provider, with no whitespace"),
 				},
 				PlanModifiers: []planmodifier.String{
 					// Unset, it is the reported provider, which a new repository
 					// may change.
 					followsAttributes{"repository"},
+					providerChangeOnReplacePlanModifier{},
 				},
 			},
 			"starter_kit": schema.StringAttribute{
@@ -596,6 +605,60 @@ func (starterKitPlanModifier) PlanModifyString(_ context.Context, req planmodifi
 			"is created. To create an application from %q, add a new laravel_cloud_application with a new repository. "+
 			"To stop recording the starter kit here, remove starter_kit from the configuration.",
 			req.StateValue.ValueString(), req.PlanValue.ValueString()))
+}
+
+// providerChangeOnReplacePlanModifier refuses a new source_control_provider_type
+// in the same plan as a change that replaces the application. Terraform deletes
+// the application before it creates the replacement, and Laravel Cloud checks
+// the provider only then, so one it does not accept would leave no application.
+// On its own, the provider goes with an update, which Laravel Cloud checks
+// without deleting anything.
+type providerChangeOnReplacePlanModifier struct{}
+
+func (providerChangeOnReplacePlanModifier) Description(context.Context) string {
+	return "Refuses a new source control provider in the same plan as a change that replaces the application."
+}
+
+func (m providerChangeOnReplacePlanModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (providerChangeOnReplacePlanModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.ConfigValue.IsNull() || req.ConfigValue.Equal(req.StateValue) {
+		return
+	}
+	attr, diags := applicationReplacedBy(ctx, req.Config, req.State)
+	resp.Diagnostics.Append(diags...)
+	if attr == "" {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Source control provider cannot change while the application is replaced",
+		fmt.Sprintf("Changing %[1]s replaces the application: Terraform deletes it, with its environments, before it creates "+
+			"the new one, and Laravel Cloud checks source_control_provider_type only then, so a value it does not accept "+
+			"would leave no application. Apply the new source_control_provider_type on its own first, which Laravel Cloud "+
+			"checks without deleting anything, then change %[1]s.", attr))
+}
+
+// applicationReplacedBy names the attribute whose change in this plan replaces
+// the application, following the plan modifiers of region, serving_mode and
+// root_directory, or returns "" when there is none.
+func applicationReplacedBy(ctx context.Context, config tfsdk.Config, state tfsdk.State) (string, diag.Diagnostics) {
+	var diags diag.Diagnostics
+	values := func(name string) (configured, prior types.String) {
+		diags.Append(config.GetAttribute(ctx, path.Root(name), &configured)...)
+		diags.Append(state.GetAttribute(ctx, path.Root(name), &prior)...)
+		return configured, prior
+	}
+	if configured, prior := values("region"); !configured.Equal(prior) {
+		return "region", diags
+	}
+	if configured, prior := values("serving_mode"); !prior.IsNull() && !configured.Equal(prior) {
+		return "serving_mode", diags
+	}
+	if configured, prior := values("root_directory"); !configured.IsNull() && !configured.IsUnknown() && !configured.Equal(prior) {
+		return "root_directory", diags
+	}
+	return "", diags
 }
 
 // rootDirectoryPlanModifier replaces the application when root_directory is

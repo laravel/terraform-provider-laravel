@@ -329,6 +329,22 @@ var fakeStarterKits = map[string]bool{
 	"agent-kit": true,
 }
 
+// fakeSourceControlProviders are the source control providers the fake looks
+// repositories up on. Like the real API, it answers any other value with a 422.
+var fakeSourceControlProviders = map[string]bool{
+	"github": true, "github_enterprise": true, "gitlab": true, "gitlab_self_hosted": true, "bitbucket": true,
+}
+
+// refuseSourceControlProvider answers the 422 the real API sends for a source
+// control provider it does not know, and reports whether it did.
+func refuseSourceControlProvider(w http.ResponseWriter, provider *string) bool {
+	if provider == nil || fakeSourceControlProviders[*provider] {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("The selected source control provider type is invalid."))
+	return true
+}
+
 func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 	var req client.CreateApplicationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -338,6 +354,9 @@ func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 
 	if req.StarterKit != nil && !fakeStarterKits[*req.StarterKit] {
 		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("The selected starter kit is not available."))
+		return
+	}
+	if refuseSourceControlProvider(w, req.SourceControlProviderType) {
 		return
 	}
 
@@ -502,6 +521,9 @@ func (f *fakeCloud) updateApplication(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(raw, &body)
 	if v, ok := body["slack_channel"]; ok && v == nil {
 		req.SlackChannel = &client.NullableString{Null: true}
+	}
+	if refuseSourceControlProvider(w, req.SourceControlProviderType) {
+		return
 	}
 
 	f.mu.Lock()
