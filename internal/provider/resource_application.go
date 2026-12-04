@@ -108,13 +108,16 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"source_control_provider_type": schema.StringAttribute{
 				Optional: true,
 				Computed: true,
-				Description: "Source control provider of the application's repository (github, gitlab, gitlab_self_hosted, " +
-					"or bitbucket). Becomes required by the API on March 9, 2026. Set, it goes with every repository change, " +
+				Description: "Source control provider of the application's repository: github, github_enterprise, gitlab, " +
+					"gitlab_self_hosted or bitbucket. Laravel Cloud checks the value, so a provider it does not accept fails " +
+					"the apply, not the plan. Set, it goes with every repository change, " +
 					"and the API token's creator must have connected that provider. Leave unset to let Laravel Cloud find the " +
 					"repository through the organization's connections and record the provider it reports. " +
 					"Changing it points the application at the repository of the same name on the other provider.",
 				Validators: []validator.String{
-					stringvalidator.OneOf("github", "gitlab", "gitlab_self_hosted", "bitbucket"),
+					// No fixed list: Laravel Cloud adds providers, and one kept
+					// here refused them until the next release.
+					stringvalidator.RegexMatches(regexp.MustCompile(`\S`), "must name a source control provider, not be empty or only whitespace"),
 				},
 				PlanModifiers: []planmodifier.String{
 					// Unset, it is the reported provider, which a new repository

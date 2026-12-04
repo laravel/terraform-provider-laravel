@@ -62,4 +62,4 @@ Read-Only:
 - `repository_default_branch` (String) Default branch of the repository.
 - `root_directory` (String) Subdirectory of the repository the application lives in. Null for the repository root.
 - `slug` (String) URL-friendly slug.
-- `source_control_provider_type` (String) Source control provider of the repository (github, gitlab, gitlab_self_hosted or bitbucket). Null without a connected repository.
+- `source_control_provider_type` (String) Source control provider of the repository (github, github_enterprise, gitlab, gitlab_self_hosted or bitbucket). Null without a connected repository.

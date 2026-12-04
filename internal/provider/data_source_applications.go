@@ -100,7 +100,7 @@ func (d *ApplicationsDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 						},
 						"source_control_provider_type": schema.StringAttribute{
 							Computed: true,
-							Description: "Source control provider of the repository (github, gitlab, gitlab_self_hosted " +
+							Description: "Source control provider of the repository (github, github_enterprise, gitlab, gitlab_self_hosted " +
 								"or bitbucket). Null without a connected repository.",
 						},
 						"root_directory": schema.StringAttribute{
