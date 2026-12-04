@@ -158,7 +158,7 @@ type fakeCloud struct {
 	// on how the provider identifies itself.
 	userAgents map[string]int
 	// requests numbers every request, so each response carries its own
-	// request ID, as Laravel Cloud's do.
+	// request ID, as Laravel Cloud's responses do.
 	requests int
 
 	// edgeRules models the rulesets of the dedicated edge network; see
