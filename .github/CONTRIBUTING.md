@@ -64,8 +64,8 @@ organization doesn't have skips and says why.
 
 ## Security checks
 
-CI runs these on every pull request, and each must pass before the pull
-request can merge:
+These run on every pull request, and each must pass before the pull request
+can merge:
 
 - **Go Vulnerabilities (govulncheck)** fails when the code can reach a known
   vulnerability in a Go module or in the Go standard library. Upgrade the
@@ -78,9 +78,17 @@ request can merge:
   new action to a full commit SHA with its version in a comment, as the
   existing workflows do, and fix whatever else it reports. For a false
   positive, add a `# zizmor: ignore[<audit>]` comment that says why.
+- **CodeQL** scans the Go code and the workflows for security problems, and
+  shows what it finds on the changed lines, with an explanation. A pull
+  request can't merge while it adds a security alert rated high or critical,
+  or any other alert rated error. Fix the code it points to. If you think an
+  alert is a false positive, say why in a comment, and a maintainer can
+  dismiss it.
 
 CI also runs weekly on `main`, without the acceptance tests, so a
-vulnerability published after a change merged still fails a check.
+vulnerability published after a change merged still fails a check. CodeQL
+scans `main` weekly too, so its new queries also check code that has already
+merged.
 
 ## Documentation
 
