@@ -148,6 +148,62 @@ func TestRetriedReadReportsTheLastRequestID(t *testing.T) {
 	}
 }
 
+// A read whose context ends while it waits to retry still names the response
+// it was waiting to retry, and is still a context error.
+func TestInterruptedRetryKeepsTheRequestID(t *testing.T) {
+	t.Run("during the backoff", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(requestIDHeader, "backoff-EZE")
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"message":"Too Many Attempts."}`))
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		c := NewClient("token", WithBaseURL(srv.URL))
+		err := c.do(ctx, http.MethodGet, "/instances/inst-1", nil, nil)
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error %q is not context.DeadlineExceeded", err)
+		}
+		if got := RequestID(err); got != "backoff-EZE" {
+			t.Errorf("RequestID() = %q, want %q", got, "backoff-EZE")
+		}
+		if !strings.HasSuffix(err.Error(), " (request ID: backoff-EZE)") {
+			t.Errorf("error %q does not end with the request ID", err.Error())
+		}
+	})
+
+	t.Run("while the retry waits for the rate limit", func(t *testing.T) {
+		delay := retryBaseDelay
+		retryBaseDelay = time.Millisecond
+		t.Cleanup(func() { retryBaseDelay = delay })
+
+		var c *Client
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Another request's 429 holds the organization's requests back.
+			c.limitAll.pause(time.Now().Add(time.Hour))
+			w.Header().Set(requestIDHeader, "paused-EZE")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		c = NewClient(t.Name(), WithBaseURL(srv.URL), WithRateLimits(6000, 6000))
+		err := c.do(ctx, http.MethodGet, "/instances/inst-1", nil, nil)
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error %q is not context.DeadlineExceeded", err)
+		}
+		if got := RequestID(err); got != "paused-EZE" {
+			t.Errorf("RequestID() = %q, want %q", got, "paused-EZE")
+		}
+	})
+}
+
 // An error stays as it was when the response has no request ID, or one that
 // does not look like an ID, and when there was no response at all.
 func TestErrorsWithoutARequestID(t *testing.T) {

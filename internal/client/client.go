@@ -117,9 +117,12 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 // organization until the limit resets. Writes are sent once.
 func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
 	create, command := rateClass(method, path)
+	// lastErr is the error from the response a retry is waiting to replace,
+	// so a context that ends before the retry still names that response.
+	var lastErr error
 	for retries := 0; ; retries++ {
 		if err := c.waitToSend(ctx, create, command); err != nil {
-			return err
+			return withRequestID(err, RequestID(lastErr))
 		}
 
 		status, header, err := c.send(ctx, method, path, body, out)
@@ -132,8 +135,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		if err == nil || !shouldRetry(method, status, retries) {
 			return err
 		}
+		lastErr = err
 		if err := sleepCtx(ctx, delay); err != nil {
-			return err
+			return withRequestID(err, RequestID(lastErr))
 		}
 	}
 }
