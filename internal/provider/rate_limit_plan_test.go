@@ -54,7 +54,7 @@ func TestRateLimitedWritePlan(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      basicAppConfig(baseURL),
-				ExpectError: regexp.MustCompile(`(?s)status\s+429.*Too\s+Many\s+Attempts`),
+				ExpectError: regexp.MustCompile(`(?s)status\s+429.*Too\s+Many\s+Attempts.*request\s+ID:\s+[0-9a-f]{16}-TST`),
 			},
 		},
 	})
@@ -74,7 +74,7 @@ func TestRedirectedWritePlan(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				Config:      basicAppConfig(baseURL),
-				ExpectError: regexp.MustCompile(`(?s)302\s+redirect.*source\s+control\s+provider`),
+				ExpectError: regexp.MustCompile(`(?s)302\s+redirect.*source\s+control\s+provider.*request\s+ID:\s+[0-9a-f]{16}-TST`),
 			},
 		},
 	})
