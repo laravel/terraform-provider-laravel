@@ -179,7 +179,7 @@ func TestApplicationUnknownStarterKitPlan(t *testing.T) {
 			},
 			{
 				Config:      config,
-				ExpectError: regexp.MustCompile(`status 422.*The\s+selected\s+starter\s+kit\s+is\s+not\s+available`),
+				ExpectError: regexp.MustCompile(`(?s)status 422.*The\s+selected\s+starter\s+kit\s+is\s+not\s+available.*request\s+ID:\s+[0-9a-f]{16}-TST`),
 			},
 			{
 				Config:      applicationConfig(baseURL, `  starter_kit = ""`),

@@ -39,6 +39,17 @@ labels: bug
 
 <!--- What actually happened? -->
 
+### Error output
+
+<!---
+Paste the full error output. Errors about a Laravel Cloud API response end
+with a request ID, such as `(request ID: 0123456789abcdef-IAD)`: please keep
+it, so we can find that request. Redact any sensitive values.
+-->
+
+```
+```
+
 ### Steps to reproduce
 
 1. `terraform apply`

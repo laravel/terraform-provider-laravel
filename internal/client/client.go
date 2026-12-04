@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -22,6 +23,15 @@ const maxResponseSize = 1 << 20
 // defaultUserAgent names the client in Laravel Cloud's request logs when the
 // caller does not give a more specific one with WithUserAgent.
 const defaultUserAgent = "terraform-provider-laravel"
+
+// requestIDHeader is the response header that carries the ID Laravel Cloud
+// gives each request. Errors about a response include it, so a user can quote
+// it and support can find that exact request.
+const requestIDHeader = "CF-Ray"
+
+// requestIDPattern is what a request ID may look like. A header value that
+// does not match, as an unexpected proxy might send, is left out of errors.
+var requestIDPattern = regexp.MustCompile(`^[0-9A-Za-z-]{1,64}$`)
 
 // Client is the Laravel Cloud API client.
 type Client struct {
@@ -107,9 +117,12 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 // organization until the limit resets. Writes are sent once.
 func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
 	create, command := rateClass(method, path)
+	// lastErr is the error from the response a retry is waiting to replace,
+	// so a context that ends before the retry still names that response.
+	var lastErr error
 	for retries := 0; ; retries++ {
 		if err := c.waitToSend(ctx, create, command); err != nil {
-			return err
+			return withRequestID(err, RequestID(lastErr))
 		}
 
 		status, header, err := c.send(ctx, method, path, body, out)
@@ -122,8 +135,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		if err == nil || !shouldRetry(method, status, retries) {
 			return err
 		}
+		lastErr = err
 		if err := sleepCtx(ctx, delay); err != nil {
-			return err
+			return withRequestID(err, RequestID(lastErr))
 		}
 	}
 }
@@ -197,6 +211,7 @@ func (c *Client) send(ctx context.Context, method, path string, body any, out an
 	}
 	defer func() { _ = resp.Body.Close() }()
 	status, header = resp.StatusCode, resp.Header
+	defer func() { err = withRequestID(err, resp.Header.Get(requestIDHeader)) }()
 
 	// Read one byte past the cap so a truncated body is reported as such
 	// rather than as the JSON syntax error truncation would otherwise cause.
@@ -287,6 +302,54 @@ func listAll[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 type APIError struct {
 	StatusCode int
 	Body       string
+	// RequestID is the ID Laravel Cloud gave the request, or "" when the
+	// response carried none.
+	RequestID string
+}
+
+// requestIDError adds the request ID to an error about a response that is not
+// an APIError, such as a redirect or an HTML page.
+type requestIDError struct {
+	err error
+	id  string
+}
+
+func (e *requestIDError) Error() string { return e.err.Error() + requestIDSuffix(e.id) }
+
+func (e *requestIDError) Unwrap() error { return e.err }
+
+// withRequestID attaches the request ID from a response to the error about it.
+func withRequestID(err error, id string) error {
+	if err == nil || !requestIDPattern.MatchString(id) {
+		return err
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		apiErr.RequestID = id
+		return err
+	}
+	return &requestIDError{err: err, id: id}
+}
+
+func requestIDSuffix(id string) string {
+	if id == "" {
+		return ""
+	}
+	return " (request ID: " + id + ")"
+}
+
+// RequestID returns the ID Laravel Cloud gave the request that err is about,
+// or "" when err carries none, as for a request that got no response.
+func RequestID(err error) string {
+	var idErr *requestIDError
+	if errors.As(err, &idErr) {
+		return idErr.id
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.RequestID
+	}
+	return ""
 }
 
 // redirectError reports a redirect the API answered instead of a JSON
@@ -340,7 +403,7 @@ func namesRepository(payload []byte) bool {
 }
 
 func (e *APIError) Error() string {
-	return fmt.Sprintf("laravel cloud API error (status %d): %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("laravel cloud API error (status %d): %s", e.StatusCode, strings.TrimRight(e.Body, " \t\r\n")) + requestIDSuffix(e.RequestID)
 }
 
 // IsNotFound returns true if the error is a 404.

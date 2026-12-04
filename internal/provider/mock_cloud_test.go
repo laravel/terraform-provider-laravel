@@ -157,6 +157,9 @@ type fakeCloud struct {
 	// userAgents counts the User-Agent of every request, so tests can assert
 	// on how the provider identifies itself.
 	userAgents map[string]int
+	// requests numbers every request, so each response carries its own
+	// request ID, as Laravel Cloud's responses do.
+	requests int
 
 	// edgeRules models the rulesets of the dedicated edge network; see
 	// mock_edge_network_rules_test.go.
@@ -181,7 +184,7 @@ type fakeCloud struct {
 
 // throttle wraps the fake's routes with Laravel Cloud's rate-limit responses
 // while throttleReads or throttleWrites last, and with its redirect for an
-// error while redirectWrites lasts.
+// error while redirectWrites lasts. Every response carries a request ID.
 func (f *fakeCloud) throttle(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -189,6 +192,8 @@ func (f *fakeCloud) throttle(next http.Handler) http.Handler {
 			f.userAgents = map[string]int{}
 		}
 		f.userAgents[r.UserAgent()]++
+		f.requests++
+		w.Header().Set("CF-Ray", fmt.Sprintf("%016x-TST", f.requests))
 		read := r.Method == http.MethodGet && f.throttleReads > 0
 		write := r.Method != http.MethodGet && f.throttleWrites > 0
 		redirect := r.Method != http.MethodGet && !write && f.redirectWrites > 0
