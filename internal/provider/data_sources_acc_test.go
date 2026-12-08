@@ -190,7 +190,8 @@ data "laravel_cloud_database_clusters" "none" {
 // TestAccDataSources_catalogs reads the data sources that list what Laravel
 // Cloud offers. They create nothing, so the test only checks that each answers
 // with the values the other acceptance tests rely on, and that the region
-// filter on the IP addresses narrows the list.
+// filter on the IP addresses works: two regions' lists are both part of the
+// full list and share no address, which fails if the filter is ignored.
 func TestAccDataSources_catalogs(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -210,6 +211,10 @@ data "laravel_cloud_ip_addresses" "all" {}
 
 data "laravel_cloud_ip_addresses" "use2" {
   region = "us-east-2"
+}
+
+data "laravel_cloud_ip_addresses" "euc1" {
+  region = "eu-central-1"
 }
 `,
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -231,8 +236,10 @@ data "laravel_cloud_ip_addresses" "use2" {
 					resource.TestCheckResourceAttrSet("data.laravel_cloud_instance_sizes.all", "sizes.0.memory_mib"),
 
 					testAccCheckListNotEmpty("data.laravel_cloud_ip_addresses.use2", "ip_addresses"),
+					testAccCheckListNotEmpty("data.laravel_cloud_ip_addresses.euc1", "ip_addresses"),
 					testAccCheckListSubset("data.laravel_cloud_ip_addresses.use2", "data.laravel_cloud_ip_addresses.all", "ip_addresses"),
-					testAccCheckFilterNarrows("data.laravel_cloud_ip_addresses.all", "data.laravel_cloud_ip_addresses.use2", "ip_addresses"),
+					testAccCheckListSubset("data.laravel_cloud_ip_addresses.euc1", "data.laravel_cloud_ip_addresses.all", "ip_addresses"),
+					testAccCheckListsDisjoint("data.laravel_cloud_ip_addresses.use2", "data.laravel_cloud_ip_addresses.euc1", "ip_addresses"),
 				),
 			},
 		},
@@ -249,33 +256,56 @@ func testAccCheckListNotEmpty(addr, list string) resource.TestCheckFunc {
 	})
 }
 
+// testAccListItems reads a data source's list of strings from state.
+func testAccListItems(s *terraform.State, addr, list string) ([]string, error) {
+	rs, ok := s.RootModule().Resources[addr]
+	if !ok {
+		return nil, fmt.Errorf("%s not found in state", addr)
+	}
+	n, _ := strconv.Atoi(rs.Primary.Attributes[list+".#"])
+	out := make([]string, n)
+	for i := range out {
+		out[i] = rs.Primary.Attributes[fmt.Sprintf("%s.%d", list, i)]
+	}
+	return out, nil
+}
+
 // testAccCheckListSubset checks that every item of one data source's list of
 // strings is in another's.
 func testAccCheckListSubset(subAddr, allAddr, list string) resource.TestCheckFunc {
-	items := func(s *terraform.State, addr string) ([]string, error) {
-		rs, ok := s.RootModule().Resources[addr]
-		if !ok {
-			return nil, fmt.Errorf("%s not found in state", addr)
-		}
-		n, _ := strconv.Atoi(rs.Primary.Attributes[list+".#"])
-		out := make([]string, n)
-		for i := range out {
-			out[i] = rs.Primary.Attributes[fmt.Sprintf("%s.%d", list, i)]
-		}
-		return out, nil
-	}
 	return func(s *terraform.State) error {
-		sub, err := items(s, subAddr)
+		sub, err := testAccListItems(s, subAddr, list)
 		if err != nil {
 			return err
 		}
-		all, err := items(s, allAddr)
+		all, err := testAccListItems(s, allAddr, list)
 		if err != nil {
 			return err
 		}
 		for _, v := range sub {
 			if !slices.Contains(all, v) {
 				return fmt.Errorf("%s lists %q, which %s does not", subAddr, v, allAddr)
+			}
+		}
+		return nil
+	}
+}
+
+// testAccCheckListsDisjoint checks that two data sources' lists of strings
+// share no item.
+func testAccCheckListsDisjoint(addrA, addrB, list string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		a, err := testAccListItems(s, addrA, list)
+		if err != nil {
+			return err
+		}
+		b, err := testAccListItems(s, addrB, list)
+		if err != nil {
+			return err
+		}
+		for _, v := range a {
+			if slices.Contains(b, v) {
+				return fmt.Errorf("%s and %s both list %q", addrA, addrB, v)
 			}
 		}
 		return nil

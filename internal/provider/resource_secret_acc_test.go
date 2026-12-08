@@ -14,17 +14,21 @@ import (
 )
 
 // TestAccSecret_attachToEnvironment creates an organization secret, attaches
-// it to an application's default environment, rotates its value and clears
-// its notes in place, and imports both. Laravel Cloud opens the value with the
-// organization's private key, so the create and the rotation only succeed if
-// the provider sealed it to the published public key.
+// it to an application's default environment, rotates its value and then
+// clears its notes in place, and imports both. Laravel Cloud opens the value
+// with the organization's private key, so the create and the rotation only
+// succeed if the provider sealed it to the published public key. The API never
+// returns a value, so this test can't read the new one back: the rotation step
+// checks that Laravel Cloud recorded an update, which it does not when the
+// value is left out, and the plan tests check what the provider sends.
 func TestAccSecret_attachToEnvironment(t *testing.T) {
 	name := testAccName()
 	// Secret keys allow no dashes; the sweeper maps the key back to the name.
 	key := strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 	const secretAddr = "laravel_cloud_secret.test"
 	const attachAddr = "laravel_cloud_environment_secret.test"
-	var secretID, envID string
+	const notes = `notes = "Created by an acceptance test"`
+	var secretID, envID, createdUpdatedAt string
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -41,13 +45,15 @@ func TestAccSecret_attachToEnvironment(t *testing.T) {
 		},
 		Steps: []resource.TestStep{
 			{
-				Config: testAccSecretConfig(name, key, "first-value", `notes = "Created by an acceptance test"`),
+				Config: testAccSecretConfig(name, key, "first-value", notes),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(secretAddr, "key", key),
 					resource.TestCheckResourceAttr(secretAddr, "notes", "Created by an acceptance test"),
 					resource.TestCheckResourceAttrSet(secretAddr, "created_at"),
 					func(s *terraform.State) error {
-						secretID = s.RootModule().Resources[secretAddr].Primary.ID
+						secret := s.RootModule().Resources[secretAddr].Primary
+						secretID = secret.ID
+						createdUpdatedAt = secret.Attributes["updated_at"]
 						envID = s.RootModule().Resources["laravel_cloud_application.test"].Primary.Attributes["default_environment_id"]
 						if got, want := s.RootModule().Resources[attachAddr].Primary.ID, envID+"/"+secretID; got != want {
 							return fmt.Errorf("attachment id is %q, want %q", got, want)
@@ -57,7 +63,8 @@ func TestAccSecret_attachToEnvironment(t *testing.T) {
 				),
 			},
 			{
-				Config: testAccSecretConfig(name, key, "second-value", ""),
+				// Only the value changes, so only the value can move updated_at.
+				Config: testAccSecretConfig(name, key, "second-value", notes),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
 						plancheck.ExpectResourceAction(secretAddr, plancheck.ResourceActionUpdate),
@@ -65,10 +72,25 @@ func TestAccSecret_attachToEnvironment(t *testing.T) {
 					},
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckNoResourceAttr(secretAddr, "notes"),
 					resource.TestCheckResourceAttrPtr(secretAddr, "id", &secretID),
-					func(*terraform.State) error { return testAccCheckSecretAttached(envID, secretID) },
+					func(*terraform.State) error {
+						secret, err := testAccClient().GetSecret(context.Background(), secretID)
+						if err != nil {
+							return err
+						}
+						if got := secret.Attributes.UpdatedAt; got == nil || *got == createdUpdatedAt {
+							return fmt.Errorf("no update recorded for the new value: updated_at is still %q", createdUpdatedAt)
+						}
+						return testAccCheckSecretAttached(envID, secretID)
+					},
 				),
+			},
+			{
+				Config: testAccSecretConfig(name, key, "second-value", ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(secretAddr, plancheck.ResourceActionUpdate)},
+				},
+				Check: resource.TestCheckNoResourceAttr(secretAddr, "notes"),
 			},
 			{
 				// The API never returns the value, so an import cannot recover it.
