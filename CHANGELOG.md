@@ -9,6 +9,19 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.12.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.11.0...v1.12.0) (2026-12-08)
+
+
+### Features
+
+* show the request ID in errors about API responses ([#77](https://github.com/laravel/terraform-provider-laravel/issues/77)) ([eaa8983](https://github.com/laravel/terraform-provider-laravel/commit/eaa89830eb67f39d19b6e6da4812a1431642ffb5))
+
+
+### Bug Fixes
+
+* accept every source control provider Laravel Cloud offers ([#79](https://github.com/laravel/terraform-provider-laravel/issues/79)) ([c89eb00](https://github.com/laravel/terraform-provider-laravel/commit/c89eb009305f7f6d013c110f3154ee44f057d666))
+* refuse a starter kit or a new source control provider in a plan that replaces the application ([#81](https://github.com/laravel/terraform-provider-laravel/issues/81)) ([fa7e2c5](https://github.com/laravel/terraform-provider-laravel/commit/fa7e2c55d45a6362987e7a50aec2c4a99d708b00))
+
 ## [1.11.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.10.1...v1.11.0) (2026-12-03)
 
 
