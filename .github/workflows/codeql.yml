@@ -12,9 +12,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # The merge queue: a pull request is scanned merged onto main before it
-  # lands, as in CI.
-  merge_group:
+  # Not the merge queue: it doesn't wait for CodeQL, so it can merge a pull
+  # request whose other checks finish first, such as a release pull request,
+  # and delete the queue's branch before CodeQL uploads to it, which fails
+  # the run. The pull request and main are scanned either way.
   # New queries ship with CodeQL releases, so main is scanned weekly too.
   schedule:
     - cron: "41 5 * * 1"
