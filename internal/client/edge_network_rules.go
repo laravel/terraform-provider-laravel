@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 )
@@ -13,13 +12,16 @@ import (
 // cache) of a dedicated edge network. The ruleset is a hyphenated slug in
 // URLs ("rate-limit") but an underscored type in rule bodies ("rate_limit").
 
-func edgeNetworkRulesPath(edgeNetworkID, ruleset string) string {
-	return fmt.Sprintf("/edge-networks/%s/rulesets/%s/rules", edgeNetworkID, strings.ReplaceAll(ruleset, "_", "-"))
+// edgeNetworkRulesPath is the path of an edge network ruleset's rules, or of
+// one of them.
+func edgeNetworkRulesPath(edgeNetworkID, ruleset string, ruleID ...string) Path {
+	ids := append([]string{edgeNetworkID, strings.ReplaceAll(ruleset, "_", "-")}, ruleID...)
+	return Pathf("/edge-networks/%s/rulesets/%s/rules"+strings.Repeat("/%s", len(ruleID)), ids...)
 }
 
 func (c *Client) GetEdgeNetworkRule(ctx context.Context, edgeNetworkID, ruleset, id string) (*EdgeNetworkRuleData, error) {
 	var doc Document[EdgeNetworkRuleData]
-	if err := c.do(ctx, "GET", edgeNetworkRulesPath(edgeNetworkID, ruleset)+"/"+id, nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", edgeNetworkRulesPath(edgeNetworkID, ruleset, id), nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -36,14 +38,14 @@ func (c *Client) CreateEdgeNetworkRule(ctx context.Context, edgeNetworkID, rules
 // UpdateEdgeNetworkRule changes only the fields the request sets.
 func (c *Client) UpdateEdgeNetworkRule(ctx context.Context, edgeNetworkID, ruleset, id string, req UpdateEdgeNetworkRuleRequest) (*EdgeNetworkRuleData, error) {
 	var doc Document[EdgeNetworkRuleData]
-	if err := c.do(ctx, "PATCH", edgeNetworkRulesPath(edgeNetworkID, ruleset)+"/"+id, req, &doc); err != nil {
+	if err := c.do(ctx, "PATCH", edgeNetworkRulesPath(edgeNetworkID, ruleset, id), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) DeleteEdgeNetworkRule(ctx context.Context, edgeNetworkID, ruleset, id string) error {
-	return c.do(ctx, "DELETE", edgeNetworkRulesPath(edgeNetworkID, ruleset)+"/"+id, nil, nil)
+	return c.do(ctx, "DELETE", edgeNetworkRulesPath(edgeNetworkID, ruleset, id), nil, nil)
 }
 
 // ListEdgeNetworkRules returns a ruleset's rules in the order they are

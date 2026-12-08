@@ -2,16 +2,15 @@ package client
 
 import (
 	"context"
-	"fmt"
 )
 
 func (c *Client) ListWebsocketServers(ctx context.Context) ([]WebsocketServerData, error) {
-	return listAll[WebsocketServerData](ctx, c, "/websocket-servers")
+	return listAll[WebsocketServerData](ctx, c, Pathf("/websocket-servers"))
 }
 
 func (c *Client) GetWebsocketServer(ctx context.Context, id string) (*WebsocketServerData, error) {
 	var doc Document[WebsocketServerData]
-	if err := c.do(ctx, "GET", fmt.Sprintf("/websocket-servers/%s", id), nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/websocket-servers/%s", id), nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -19,7 +18,7 @@ func (c *Client) GetWebsocketServer(ctx context.Context, id string) (*WebsocketS
 
 func (c *Client) CreateWebsocketServer(ctx context.Context, req CreateWebsocketServerRequest) (*WebsocketServerData, error) {
 	var doc Document[WebsocketServerData]
-	if err := c.do(ctx, "POST", "/websocket-servers", req, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/websocket-servers"), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -27,14 +26,14 @@ func (c *Client) CreateWebsocketServer(ctx context.Context, req CreateWebsocketS
 
 func (c *Client) UpdateWebsocketServer(ctx context.Context, id string, req UpdateWebsocketServerRequest) (*WebsocketServerData, error) {
 	var doc Document[WebsocketServerData]
-	if err := c.do(ctx, "PATCH", fmt.Sprintf("/websocket-servers/%s", id), req, &doc); err != nil {
+	if err := c.do(ctx, "PATCH", Pathf("/websocket-servers/%s", id), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) DeleteWebsocketServer(ctx context.Context, id string) error {
-	return c.do(ctx, "DELETE", fmt.Sprintf("/websocket-servers/%s", id), nil, nil)
+	return c.do(ctx, "DELETE", Pathf("/websocket-servers/%s", id), nil, nil)
 }
 
 // ListWebsocketServerTypes returns the WebSocket server types with the
@@ -43,7 +42,7 @@ func (c *Client) ListWebsocketServerTypes(ctx context.Context) ([]WebsocketServe
 	var resp struct {
 		Data []WebsocketServerType `json:"data"`
 	}
-	if err := c.do(ctx, "GET", "/websocket-servers/types", nil, &resp); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/websocket-servers/types"), nil, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Data, nil

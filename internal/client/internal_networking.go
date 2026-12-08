@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"fmt"
 )
 
 // Internal networking lets other environments on the same dedicated cluster
@@ -31,7 +30,7 @@ type InternalNetworkingRequest struct {
 // it for an environment that already has it, and then changes the access.
 func (c *Client) EnableInternalNetworking(ctx context.Context, environmentID string, req InternalNetworkingRequest) (*EnvironmentData, error) {
 	var doc Document[EnvironmentData]
-	if err := c.do(ctx, "POST", fmt.Sprintf("/environments/%s/internal-networking", environmentID), req, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/environments/%s/internal-networking", environmentID), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -41,12 +40,12 @@ func (c *Client) EnableInternalNetworking(ctx context.Context, environmentID str
 // internal networking; the API refuses it with a 422 otherwise.
 func (c *Client) UpdateInternalNetworking(ctx context.Context, environmentID string, req InternalNetworkingRequest) (*EnvironmentData, error) {
 	var doc Document[EnvironmentData]
-	if err := c.do(ctx, "PATCH", fmt.Sprintf("/environments/%s/internal-networking", environmentID), req, &doc); err != nil {
+	if err := c.do(ctx, "PATCH", Pathf("/environments/%s/internal-networking", environmentID), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) DisableInternalNetworking(ctx context.Context, environmentID string) error {
-	return c.do(ctx, "DELETE", fmt.Sprintf("/environments/%s/internal-networking", environmentID), nil, nil)
+	return c.do(ctx, "DELETE", Pathf("/environments/%s/internal-networking", environmentID), nil, nil)
 }

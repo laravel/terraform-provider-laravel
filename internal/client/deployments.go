@@ -7,13 +7,13 @@ import (
 )
 
 func (c *Client) ListDeployments(ctx context.Context, environmentID string) ([]DeploymentData, error) {
-	return listAll[DeploymentData](ctx, c, fmt.Sprintf("/environments/%s/deployments", environmentID))
+	return listAll[DeploymentData](ctx, c, Pathf("/environments/%s/deployments", environmentID))
 }
 
 func (c *Client) GetDeployment(ctx context.Context, id string) (*DeploymentData, error) {
 	var doc Document[DeploymentData]
 	// include=environment is required to recover the parent id on import.
-	if err := c.do(ctx, "GET", fmt.Sprintf("/deployments/%s?include=environment", id), nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/deployments/%s?include=environment", id), nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -25,7 +25,7 @@ func (c *Client) GetDeployment(ctx context.Context, id string) (*DeploymentData,
 // nil deployment. GET /deployments/{id} does not know a queued deployment's id.
 func (c *Client) CreateDeployment(ctx context.Context, environmentID string) (deployment *DeploymentData, queued *QueuedDeploymentData, err error) {
 	var doc Document[json.RawMessage]
-	if err := c.do(ctx, "POST", fmt.Sprintf("/environments/%s/deployments", environmentID), nil, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/environments/%s/deployments", environmentID), nil, &doc); err != nil {
 		return nil, nil, err
 	}
 	return decodeDeployment(doc.Data)
@@ -56,7 +56,7 @@ func decodeDeployment(data json.RawMessage) (deployment *DeploymentData, queued 
 func (c *Client) GetQueuedDeployment(ctx context.Context, id string) (*QueuedDeploymentData, error) {
 	var doc Document[QueuedDeploymentData]
 	// Relationships are only reported when included.
-	if err := c.do(ctx, "GET", fmt.Sprintf("/queued-deployments/%s?include=environment,deployment", id), nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/queued-deployments/%s?include=environment,deployment", id), nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil

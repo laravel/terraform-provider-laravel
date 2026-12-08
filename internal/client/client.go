@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const defaultBaseURL = "https://cloud.laravel.com/api"
@@ -104,10 +105,55 @@ func WithHTTPClient(h *http.Client) ClientOption {
 // Low-level HTTP helpers
 // ---------------------------------------------------------------------
 
+// CheckPathID returns an error unless id can be one segment of a request
+// path as it is. The client joins IDs into paths without escaping them, and
+// url.JoinPath resolves "." and ".." while the client splits a query string
+// off at "?", so an ID such as "../x" or "x?y" would send the request to
+// another route. Pathf checks every ID with it.
+func CheckPathID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\?#%") ||
+		strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return fmt.Errorf("%q is not a valid ID: an ID can't be empty, \".\" or \"..\", or contain /, \\, ?, #, %% or spaces", id)
+	}
+	return nil
+}
+
+// Path is the path of an API request, which only Pathf makes. Every ID in it
+// is a single path segment, so a malformed ID, such as one with "/" or "..",
+// can't send a request to another route: the request fails before anything
+// is sent.
+type Path struct {
+	path string
+	err  error
+}
+
+// Pathf makes a request path from a format whose %s verbs each take one ID,
+// such as Pathf("/applications/%s", id), checking each ID with CheckPathID.
+// The format may end in a fixed query string.
+func Pathf(format string, ids ...string) Path {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		if err := CheckPathID(id); err != nil {
+			return Path{err: err}
+		}
+		args[i] = id
+	}
+	return Path{path: fmt.Sprintf(format, args...)}
+}
+
+// withQuery adds a query string, which starts with "?" or is empty. Query
+// values have to be escaped by the caller.
+func (p Path) withQuery(query string) Path {
+	if p.err == nil {
+		p.path += query
+	}
+	return p
+}
+
 // Do sends a request that the typed methods can't express, such as a field set
 // to null, with the same pacing and retries they get. Acceptance tests use it
 // for changes they make outside Terraform.
-func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
+func (c *Client) Do(ctx context.Context, method string, path Path, body, out any) error {
 	return c.do(ctx, method, path, body, out)
 }
 
@@ -115,7 +161,14 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 // API refused because of load (429, 502, 503, 504) is retried after a delay;
 // a 429 also holds back every other request this process sends to the
 // organization until the limit resets. Writes are sent once.
-func (c *Client) do(ctx context.Context, method, path string, body any, out any) error {
+func (c *Client) do(ctx context.Context, method string, p Path, body any, out any) error {
+	if p.err != nil {
+		return p.err
+	}
+	if p.path == "" {
+		return fmt.Errorf("no request path")
+	}
+	path := p.path
 	create, command := rateClass(method, path)
 	// lastErr is the error from the response a retry is waiting to replace,
 	// so a context that ends before the retry still names that response.
@@ -272,16 +325,16 @@ func (c *Client) send(ctx context.Context, method, path string, body any, out an
 //
 // A response with no paginator meta (LastPage zero) is treated as one complete
 // page, so non-paginated routes and test fakes keep working unchanged.
-func listAll[T any](ctx context.Context, c *Client, path string) ([]T, error) {
+func listAll[T any](ctx context.Context, c *Client, path Path) ([]T, error) {
 	var all []T
 	for page := 1; ; page++ {
 		p := path
 		if page > 1 {
 			sep := "?"
-			if strings.Contains(path, "?") {
+			if strings.Contains(path.path, "?") {
 				sep = "&"
 			}
-			p = fmt.Sprintf("%s%spage=%d", path, sep, page)
+			p = path.withQuery(fmt.Sprintf("%spage=%d", sep, page))
 		}
 
 		var doc ListDocument[T]

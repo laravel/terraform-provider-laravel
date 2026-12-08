@@ -2,11 +2,10 @@ package client
 
 import (
 	"context"
-	"fmt"
 )
 
 func (c *Client) ListDatabases(ctx context.Context, clusterID string) ([]DatabaseData, error) {
-	return listAll[DatabaseData](ctx, c, fmt.Sprintf("/databases/clusters/%s/databases", clusterID))
+	return listAll[DatabaseData](ctx, c, Pathf("/databases/clusters/%s/databases", clusterID))
 }
 
 // GetDatabase fetches a single database within a cluster.
@@ -19,7 +18,7 @@ func (c *Client) ListDatabases(ctx context.Context, clusterID string) ([]Databas
 // both ids.
 func (c *Client) GetDatabase(ctx context.Context, clusterID, id string) (*DatabaseData, error) {
 	var doc Document[DatabaseData]
-	if err := c.do(ctx, "GET", fmt.Sprintf("/databases/clusters/%s/databases/%s", clusterID, id), nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/databases/clusters/%s/databases/%s", clusterID, id), nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -27,7 +26,7 @@ func (c *Client) GetDatabase(ctx context.Context, clusterID, id string) (*Databa
 
 func (c *Client) CreateDatabase(ctx context.Context, clusterID string, req CreateDatabaseRequest) (*DatabaseData, error) {
 	var doc Document[DatabaseData]
-	if err := c.do(ctx, "POST", fmt.Sprintf("/databases/clusters/%s/databases", clusterID), req, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/databases/clusters/%s/databases", clusterID), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -36,5 +35,5 @@ func (c *Client) CreateDatabase(ctx context.Context, clusterID string, req Creat
 func (c *Client) DeleteDatabase(ctx context.Context, clusterID, id string) error {
 	// The flat DELETE /databases/{id} route is not accepted by the API; a
 	// schema is removed through its cluster-nested route.
-	return c.do(ctx, "DELETE", fmt.Sprintf("/databases/clusters/%s/databases/%s", clusterID, id), nil, nil)
+	return c.do(ctx, "DELETE", Pathf("/databases/clusters/%s/databases/%s", clusterID, id), nil, nil)
 }

@@ -419,11 +419,8 @@ func (r *DNSRecordResource) ImportState(ctx context.Context, req resource.Import
 		)
 		return
 	}
-	for _, part := range []string{domainID, id} {
-		if err := client.CheckPathID(part); err != nil {
-			resp.Diagnostics.AddError("Invalid import ID", err.Error())
-			return
-		}
+	if !checkImportIDParts(&resp.Diagnostics, domainID, id) {
+		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("domain_id"), domainID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)

@@ -153,6 +153,11 @@ func (r *EnvironmentSecretResource) ImportState(ctx context.Context, req resourc
 			fmt.Sprintf("Expected \"<environment_id>/<secret_id>\", got %q.", req.ID))
 		return
 	}
+	// Read finds the secret in the environment's list, so a malformed
+	// secret ID would read as one that doesn't exist rather than as invalid.
+	if !checkImportIDParts(&resp.Diagnostics, envID, secretID) {
+		return
+	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("environment_id"), envID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("secret_id"), secretID)...)

@@ -299,7 +299,7 @@ func testAccCheckRegionIPAddresses(addr, region string) resource.TestCheckFunc {
 			return err
 		}
 		var byRegion client.IPAddressesResponse
-		if err := testAccClient().Do(context.Background(), "GET", "/ip", nil, &byRegion); err != nil {
+		if err := testAccClient().Do(context.Background(), "GET", client.Pathf("/ip"), nil, &byRegion); err != nil {
 			return err
 		}
 		r, ok := byRegion[region]

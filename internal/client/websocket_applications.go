@@ -2,11 +2,10 @@ package client
 
 import (
 	"context"
-	"fmt"
 )
 
 func (c *Client) ListWebsocketApplications(ctx context.Context, serverID string) ([]WebsocketApplicationData, error) {
-	return listAll[WebsocketApplicationData](ctx, c, fmt.Sprintf("/websocket-servers/%s/applications", serverID))
+	return listAll[WebsocketApplicationData](ctx, c, Pathf("/websocket-servers/%s/applications", serverID))
 }
 
 // Only list and create are nested under the server. Every per-item route is
@@ -16,7 +15,7 @@ func (c *Client) ListWebsocketApplications(ctx context.Context, serverID string)
 // imported application has no server_id in state yet.
 func (c *Client) GetWebsocketApplication(ctx context.Context, id string) (*WebsocketApplicationData, error) {
 	var doc Document[WebsocketApplicationData]
-	if err := c.do(ctx, "GET", fmt.Sprintf("/websocket-applications/%s", id), nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/websocket-applications/%s", id), nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -24,7 +23,7 @@ func (c *Client) GetWebsocketApplication(ctx context.Context, id string) (*Webso
 
 func (c *Client) CreateWebsocketApplication(ctx context.Context, serverID string, req CreateWebsocketApplicationRequest) (*WebsocketApplicationData, error) {
 	var doc Document[WebsocketApplicationData]
-	if err := c.do(ctx, "POST", fmt.Sprintf("/websocket-servers/%s/applications", serverID), req, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/websocket-servers/%s/applications", serverID), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -32,12 +31,12 @@ func (c *Client) CreateWebsocketApplication(ctx context.Context, serverID string
 
 func (c *Client) UpdateWebsocketApplication(ctx context.Context, id string, req UpdateWebsocketApplicationRequest) (*WebsocketApplicationData, error) {
 	var doc Document[WebsocketApplicationData]
-	if err := c.do(ctx, "PATCH", fmt.Sprintf("/websocket-applications/%s", id), req, &doc); err != nil {
+	if err := c.do(ctx, "PATCH", Pathf("/websocket-applications/%s", id), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) DeleteWebsocketApplication(ctx context.Context, id string) error {
-	return c.do(ctx, "DELETE", fmt.Sprintf("/websocket-applications/%s", id), nil, nil)
+	return c.do(ctx, "DELETE", Pathf("/websocket-applications/%s", id), nil, nil)
 }

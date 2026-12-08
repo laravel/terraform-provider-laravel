@@ -26,7 +26,7 @@ import (
 func (c *Client) ListIPAddresses(ctx context.Context, region string) ([]string, error) {
 	if region != "" {
 		var raw json.RawMessage
-		if err := c.do(ctx, "GET", "/ip?region="+url.QueryEscape(region), nil, &raw); err != nil {
+		if err := c.do(ctx, "GET", Pathf("/ip").withQuery("?region="+url.QueryEscape(region)), nil, &raw); err != nil {
 			return nil, err
 		}
 		one, err := regionAddresses(raw, region)
@@ -37,7 +37,7 @@ func (c *Client) ListIPAddresses(ctx context.Context, region string) ([]string, 
 	}
 
 	var byRegion IPAddressesResponse
-	if err := c.do(ctx, "GET", "/ip", nil, &byRegion); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/ip"), nil, &byRegion); err != nil {
 		return nil, err
 	}
 	var all []string

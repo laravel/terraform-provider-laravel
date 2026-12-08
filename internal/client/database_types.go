@@ -7,7 +7,7 @@ import (
 
 func (c *Client) ListDatabaseTypes(ctx context.Context) ([]DatabaseTypeInfo, error) {
 	var resp DatabaseTypesResponse
-	if err := c.do(ctx, "GET", "/databases/types", nil, &resp); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/databases/types"), nil, &resp); err != nil {
 		return nil, err
 	}
 
@@ -52,7 +52,7 @@ func (c *Client) ListDatabasePresets(ctx context.Context, databaseType, region s
 	var resp struct {
 		Data []DatabasePreset `json:"data"`
 	}
-	if err := c.do(ctx, "GET", "/databases/presets?"+q.Encode(), nil, &resp); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/databases/presets").withQuery("?"+q.Encode()), nil, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Data, nil

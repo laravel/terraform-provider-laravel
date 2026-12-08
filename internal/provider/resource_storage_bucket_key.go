@@ -196,6 +196,9 @@ func (r *StorageBucketKeyResource) ImportState(ctx context.Context, req resource
 		)
 		return
 	}
+	if !checkImportIDParts(&resp.Diagnostics, bucketID, id) {
+		return
+	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("bucket_id"), bucketID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
 }

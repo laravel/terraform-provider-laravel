@@ -73,7 +73,7 @@ func TestErrorsNameTheRequestID(t *testing.T) {
 			defer srv.Close()
 
 			c := NewClient("token", WithBaseURL(srv.URL))
-			err := c.do(context.Background(), tt.method, "/instances/inst-1", nil, tt.out)
+			err := c.do(context.Background(), tt.method, Pathf("/instances/inst-1"), nil, tt.out)
 			if err == nil {
 				t.Fatal("expected an error, got nil")
 			}
@@ -101,7 +101,7 @@ func TestAPIErrorCarriesTheRequestID(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient("token", WithBaseURL(srv.URL))
-	err := c.do(context.Background(), http.MethodGet, "/instances/inst-1", nil, nil)
+	err := c.do(context.Background(), http.MethodGet, Pathf("/instances/inst-1"), nil, nil)
 
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
@@ -136,7 +136,7 @@ func TestRetriedReadReportsTheLastRequestID(t *testing.T) {
 	defer srv.Close()
 
 	c := NewClient("token", WithBaseURL(srv.URL))
-	err := c.do(context.Background(), http.MethodGet, "/instances/inst-1", nil, nil)
+	err := c.do(context.Background(), http.MethodGet, Pathf("/instances/inst-1"), nil, nil)
 	if calls.Load() != 2 {
 		t.Fatalf("server saw %d requests, want 2", calls.Load())
 	}
@@ -163,7 +163,7 @@ func TestInterruptedRetryKeepsTheRequestID(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 		c := NewClient("token", WithBaseURL(srv.URL))
-		err := c.do(ctx, http.MethodGet, "/instances/inst-1", nil, nil)
+		err := c.do(ctx, http.MethodGet, Pathf("/instances/inst-1"), nil, nil)
 
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("error %q is not context.DeadlineExceeded", err)
@@ -193,7 +193,7 @@ func TestInterruptedRetryKeepsTheRequestID(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 		c = NewClient(t.Name(), WithBaseURL(srv.URL), WithRateLimits(6000, 6000))
-		err := c.do(ctx, http.MethodGet, "/instances/inst-1", nil, nil)
+		err := c.do(ctx, http.MethodGet, Pathf("/instances/inst-1"), nil, nil)
 
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("error %q is not context.DeadlineExceeded", err)
@@ -223,7 +223,7 @@ func TestErrorsWithoutARequestID(t *testing.T) {
 			defer srv.Close()
 
 			c := NewClient("token", WithBaseURL(srv.URL))
-			err := c.do(context.Background(), http.MethodGet, "/instances/inst-1", nil, nil)
+			err := c.do(context.Background(), http.MethodGet, Pathf("/instances/inst-1"), nil, nil)
 			if strings.Contains(err.Error(), "request ID") {
 				t.Errorf("error %q names a request ID", err.Error())
 			}
@@ -238,7 +238,7 @@ func TestErrorsWithoutARequestID(t *testing.T) {
 		srv.Close()
 
 		c := NewClient("token", WithBaseURL(srv.URL))
-		err := c.do(context.Background(), http.MethodPost, "/instances", nil, nil)
+		err := c.do(context.Background(), http.MethodPost, Pathf("/instances"), nil, nil)
 		if err == nil {
 			t.Fatal("expected an error, got nil")
 		}

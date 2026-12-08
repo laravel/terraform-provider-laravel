@@ -220,6 +220,9 @@ func (r *DatabaseResource) ImportState(ctx context.Context, req resource.ImportS
 		)
 		return
 	}
+	if !checkImportIDParts(&resp.Diagnostics, clusterID, id) {
+		return
+	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("cluster_id"), clusterID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
 }

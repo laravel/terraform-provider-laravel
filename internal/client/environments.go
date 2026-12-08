@@ -3,14 +3,13 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 // ListEnvironments returns an application's environments. filters maps
 // "name", "slug" and "status" to a value each must contain; the API matches
 // them as substrings and accepts no others.
 func (c *Client) ListEnvironments(ctx context.Context, applicationID string, filters map[string]string) ([]EnvironmentData, error) {
-	return listAll[EnvironmentData](ctx, c, fmt.Sprintf("/applications/%s/environments", applicationID)+filterQuery(filters))
+	return listAll[EnvironmentData](ctx, c, Pathf("/applications/%s/environments", applicationID).withQuery(filterQuery(filters)))
 }
 
 // GetEnvironment fetches a single environment.
@@ -24,7 +23,7 @@ func (c *Client) ListEnvironments(ctx context.Context, applicationID string, fil
 // only as included relationships.
 func (c *Client) GetEnvironment(ctx context.Context, id string) (*EnvironmentData, error) {
 	var doc Document[EnvironmentData]
-	if err := c.do(ctx, "GET", fmt.Sprintf("/environments/%s?include=application,branch,database,cache,websocketApplication", id), nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/environments/%s?include=application,branch,database,cache,websocketApplication", id), nil, &doc); err != nil {
 		return nil, err
 	}
 
@@ -58,7 +57,7 @@ func resolveIncludedName(included []ResourceObject, typeName, id string) string 
 
 func (c *Client) CreateEnvironment(ctx context.Context, applicationID string, req CreateEnvironmentRequest) (*EnvironmentData, error) {
 	var doc Document[EnvironmentData]
-	if err := c.do(ctx, "POST", fmt.Sprintf("/applications/%s/environments", applicationID), req, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/applications/%s/environments", applicationID), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -66,7 +65,7 @@ func (c *Client) CreateEnvironment(ctx context.Context, applicationID string, re
 
 func (c *Client) UpdateEnvironment(ctx context.Context, id string, req UpdateEnvironmentRequest) (*EnvironmentData, error) {
 	var doc Document[EnvironmentData]
-	if err := c.do(ctx, "PATCH", fmt.Sprintf("/environments/%s", id), req, &doc); err != nil {
+	if err := c.do(ctx, "PATCH", Pathf("/environments/%s", id), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -77,7 +76,7 @@ func (c *Client) UpdateEnvironment(ctx context.Context, id string, req UpdateEnv
 // Like CreateDeployment, the deployment may come back queued.
 func (c *Client) StartEnvironment(ctx context.Context, id string) (deployment *DeploymentData, queued *QueuedDeploymentData, err error) {
 	var doc Document[json.RawMessage]
-	if err := c.do(ctx, "POST", fmt.Sprintf("/environments/%s/start", id), nil, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/environments/%s/start", id), nil, &doc); err != nil {
 		return nil, nil, err
 	}
 	return decodeDeployment(doc.Data)
@@ -87,14 +86,14 @@ func (c *Client) StartEnvironment(ctx context.Context, id string) (deployment *D
 // The API refuses it for an environment that has never been deployed.
 func (c *Client) StopEnvironment(ctx context.Context, id string) (*EnvironmentData, error) {
 	var doc Document[EnvironmentData]
-	if err := c.do(ctx, "POST", fmt.Sprintf("/environments/%s/stop", id), nil, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/environments/%s/stop", id), nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) DeleteEnvironment(ctx context.Context, id string) error {
-	return c.do(ctx, "DELETE", fmt.Sprintf("/environments/%s", id), nil, nil)
+	return c.do(ctx, "DELETE", Pathf("/environments/%s", id), nil, nil)
 }
 
 // UpdateVanityDomainRequest is the body of PUT /environments/{id}/vanity-domain.
@@ -108,7 +107,7 @@ type UpdateVanityDomainRequest struct {
 // body, which is why it is a separate call.
 func (c *Client) SetVanityDomain(ctx context.Context, environmentID string, req UpdateVanityDomainRequest) (*EnvironmentData, error) {
 	var doc Document[EnvironmentData]
-	if err := c.do(ctx, "PUT", fmt.Sprintf("/environments/%s/vanity-domain", environmentID), req, &doc); err != nil {
+	if err := c.do(ctx, "PUT", Pathf("/environments/%s/vanity-domain", environmentID), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
