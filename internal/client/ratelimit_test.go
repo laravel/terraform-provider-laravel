@@ -214,7 +214,7 @@ func TestGetRetriesThrottleAndHonorsRetryAfter(t *testing.T) {
 	c := NewClient("t", WithBaseURL(srv.URL))
 
 	start := time.Now()
-	if err := c.do(context.Background(), "GET", "/applications/app-1", nil, nil); err != nil {
+	if err := c.do(context.Background(), "GET", Pathf("/applications/app-1"), nil, nil); err != nil {
 		t.Fatalf("GET after two 429s: %v", err)
 	}
 	if got := atomic.LoadInt32(calls); got != 3 {
@@ -234,7 +234,7 @@ func TestGetRetryIsCapped(t *testing.T) {
 	srv, calls := fakeStatusServer(t, nil, statuses...)
 	c := NewClient("t", WithBaseURL(srv.URL))
 
-	err := c.do(context.Background(), "GET", "/applications/app-1", nil, nil)
+	err := c.do(context.Background(), "GET", Pathf("/applications/app-1"), nil, nil)
 	if err == nil {
 		t.Fatal("GET succeeded although every response was 503")
 	}
@@ -248,7 +248,7 @@ func TestGetNotRetriedOnOtherErrors(t *testing.T) {
 	for _, status := range []int{400, 404, 422, 500} {
 		srv, calls := fakeStatusServer(t, nil, status)
 		c := NewClient("t", WithBaseURL(srv.URL))
-		if err := c.do(context.Background(), "GET", "/x", nil, nil); err == nil {
+		if err := c.do(context.Background(), "GET", Pathf("/x"), nil, nil); err == nil {
 			t.Errorf("GET %d: no error", status)
 		}
 		if got := atomic.LoadInt32(calls); got != 1 {
@@ -265,7 +265,7 @@ func TestWritesNeverRetried(t *testing.T) {
 		for _, status := range []int{429, 503} {
 			srv, calls := fakeStatusServer(t, nil, status)
 			c := NewClient("t", WithBaseURL(srv.URL))
-			if err := c.do(context.Background(), method, "/applications", map[string]string{}, nil); err == nil {
+			if err := c.do(context.Background(), method, Pathf("/applications"), map[string]string{}, nil); err == nil {
 				t.Errorf("%s answered %d: no error", method, status)
 			}
 			if got := atomic.LoadInt32(calls); got != 1 {
@@ -284,13 +284,13 @@ func TestThrottledReadPausesOtherRequests(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		_ = c.do(context.Background(), "GET", "/a", nil, nil)
+		_ = c.do(context.Background(), "GET", Pathf("/a"), nil, nil)
 		close(done)
 	}()
 	time.Sleep(200 * time.Millisecond) // the 429 has arrived; c is waiting
 
 	start := time.Now()
-	if err := other.do(context.Background(), "POST", "/applications/app-1", map[string]string{}, nil); err != nil {
+	if err := other.do(context.Background(), "POST", Pathf("/applications/app-1"), map[string]string{}, nil); err != nil {
 		t.Fatalf("POST: %v", err)
 	}
 	if waited := time.Since(start); waited < 500*time.Millisecond {
@@ -306,11 +306,11 @@ func TestThrottledWritePausesOtherRequests(t *testing.T) {
 	srv, _ := fakeStatusServer(t, http.Header{"Retry-After": {"1"}}, 429)
 	c := NewClient("tok-pause-write", WithBaseURL(srv.URL), WithRateLimits(6000, 0))
 
-	if err := c.do(context.Background(), "POST", "/applications/app-1", map[string]string{}, nil); err == nil {
+	if err := c.do(context.Background(), "POST", Pathf("/applications/app-1"), map[string]string{}, nil); err == nil {
 		t.Fatal("the throttled POST succeeded")
 	}
 	start := time.Now()
-	if err := c.do(context.Background(), "GET", "/a", nil, nil); err != nil {
+	if err := c.do(context.Background(), "GET", Pathf("/a"), nil, nil); err != nil {
 		t.Fatalf("GET: %v", err)
 	}
 	if waited := time.Since(start); waited < 500*time.Millisecond {
@@ -323,10 +323,10 @@ func TestPacingHonorsContext(t *testing.T) {
 	c := NewClient("tok-ctx", WithBaseURL(srv.URL), WithRateLimits(1, 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := c.do(ctx, "GET", "/a", nil, nil); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/a"), nil, nil); err != nil {
 		t.Fatalf("first GET: %v", err)
 	}
-	if err := c.do(ctx, "GET", "/a", nil, nil); err == nil {
+	if err := c.do(ctx, "GET", Pathf("/a"), nil, nil); err == nil {
 		t.Fatal("second GET at 1 a minute did not wait past the deadline")
 	}
 	if got := atomic.LoadInt32(calls); got != 1 {

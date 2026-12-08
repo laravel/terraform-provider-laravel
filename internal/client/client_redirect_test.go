@@ -33,7 +33,7 @@ func TestDoReportsRedirectInsteadOfFollowingIt(t *testing.T) {
 
 	c := NewClient("token", WithBaseURL(srv.URL+"/api"))
 
-	err := c.do(context.Background(), "POST", "/instances/inst-1/background-processes", map[string]any{"type": "worker"}, nil)
+	err := c.do(context.Background(), "POST", Pathf("/instances/inst-1/background-processes"), map[string]any{"type": "worker"}, nil)
 	if err == nil {
 		t.Fatal("expected an error for a redirected write, got nil")
 	}
@@ -82,7 +82,7 @@ func TestDoRedirectNamesSourceControlOnlyForRepositoryAtAppRoot(t *testing.T) {
 			defer srv.Close()
 
 			c := NewClient("token", WithBaseURL(srv.URL+"/api"))
-			err := c.do(context.Background(), "POST", tc.path, tc.body, nil)
+			err := c.do(context.Background(), "POST", Pathf(tc.path), tc.body, nil)
 			if err == nil {
 				t.Fatal("expected an error, got nil")
 			}
@@ -110,7 +110,7 @@ func TestDoRedirectErrorIncludesLocation(t *testing.T) {
 
 	c := NewClient("token", WithBaseURL(srv.URL+"/api"))
 
-	err := c.do(context.Background(), "DELETE", "/buckets/b-1/keys/k-1", nil, nil)
+	err := c.do(context.Background(), "DELETE", Pathf("/buckets/b-1/keys/k-1"), nil, nil)
 	if err == nil {
 		t.Fatal("expected an error, got nil")
 	}
@@ -130,7 +130,7 @@ func TestDoStillDecodesJSON(t *testing.T) {
 	c := NewClient("token", WithBaseURL(srv.URL+"/api"))
 
 	var doc Document[BackgroundProcessData]
-	if err := c.do(context.Background(), "GET", "/background-processes/bp-1", nil, &doc); err != nil {
+	if err := c.do(context.Background(), "GET", Pathf("/background-processes/bp-1"), nil, &doc); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if doc.Data.ID != "bp-1" {

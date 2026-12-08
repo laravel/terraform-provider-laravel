@@ -43,7 +43,7 @@ func TestListAllFollowsEveryPage(t *testing.T) {
 
 	c := NewClient("token", WithBaseURL(srv.URL+"/api"))
 
-	got, err := listAll[ApplicationData](context.Background(), c, "/applications")
+	got, err := listAll[ApplicationData](context.Background(), c, Pathf("/applications"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestListAllStopsWithoutPaginatorMeta(t *testing.T) {
 
 	c := NewClient("token", WithBaseURL(srv.URL+"/api"))
 
-	got, err := listAll[ApplicationData](context.Background(), c, "/applications")
+	got, err := listAll[ApplicationData](context.Background(), c, Pathf("/applications"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestListAllStopsOnEmptyPage(t *testing.T) {
 
 	c := NewClient("token", WithBaseURL(srv.URL+"/api"))
 
-	got, err := listAll[ApplicationData](context.Background(), c, "/applications")
+	got, err := listAll[ApplicationData](context.Background(), c, Pathf("/applications"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestListAllAppendsPageToAnExistingQueryString(t *testing.T) {
 
 	c := NewClient("token", WithBaseURL(srv.URL+"/api"))
 
-	if _, err := listAll[ApplicationData](context.Background(), c, "/applications?include=environments"); err != nil {
+	if _, err := listAll[ApplicationData](context.Background(), c, Pathf("/applications?include=environments")); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(gotURLs) != 2 {

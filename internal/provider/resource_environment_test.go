@@ -297,7 +297,7 @@ func testAccMoveAppInstanceToPro(t *testing.T, envID string) {
 		t.Fatalf("environment %s has no app instance", envID)
 	}
 	body := map[string]any{"size": "pro.m-1vcpu-4gb", "hibernation_timeout": nil}
-	if err := c.Do(ctx, http.MethodPatch, "/instances/"+appInstance, body, nil); err != nil {
+	if err := c.Do(ctx, http.MethodPatch, client.Pathf("/instances/%s", appInstance), body, nil); err != nil {
 		t.Fatalf("resizing the app instance: %v", err)
 	}
 }

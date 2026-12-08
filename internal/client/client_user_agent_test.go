@@ -30,7 +30,7 @@ func TestDoSendsUserAgent(t *testing.T) {
 			defer srv.Close()
 
 			c := NewClient("token", append([]ClientOption{WithBaseURL(srv.URL + "/api")}, tc.opts...)...)
-			if err := c.do(context.Background(), "GET", "/applications", nil, nil); err != nil {
+			if err := c.do(context.Background(), "GET", Pathf("/applications"), nil, nil); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if got != tc.want {

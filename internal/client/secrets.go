@@ -10,7 +10,7 @@ import (
 )
 
 func (c *Client) ListSecrets(ctx context.Context) ([]SecretData, error) {
-	return listAll[SecretData](ctx, c, "/secrets")
+	return listAll[SecretData](ctx, c, Pathf("/secrets"))
 }
 
 // GetSecret finds one secret by id. There is no GET /secrets/{secret} -- that
@@ -23,6 +23,11 @@ func (c *Client) ListSecrets(ctx context.Context) ([]SecretData, error) {
 // against a second listing before it is reported: a false not-found would drop
 // the secret from state and plan to create it again.
 func (c *Client) GetSecret(ctx context.Context, id string) (*SecretData, error) {
+	// The secret is found in the list, but a malformed ID fails the same way
+	// as everywhere else, without a request.
+	if err := CheckPathID(id); err != nil {
+		return nil, err
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		secrets, err := c.ListSecrets(ctx)
 		if err != nil {
@@ -39,7 +44,7 @@ func (c *Client) GetSecret(ctx context.Context, id string) (*SecretData, error) 
 
 func (c *Client) CreateSecret(ctx context.Context, req CreateSecretRequest) (*SecretData, error) {
 	var doc Document[SecretData]
-	if err := c.do(ctx, "POST", "/secrets", req, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/secrets"), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -47,21 +52,21 @@ func (c *Client) CreateSecret(ctx context.Context, req CreateSecretRequest) (*Se
 
 func (c *Client) UpdateSecret(ctx context.Context, id string, req UpdateSecretRequest) (*SecretData, error) {
 	var doc Document[SecretData]
-	if err := c.do(ctx, "PATCH", fmt.Sprintf("/secrets/%s", id), req, &doc); err != nil {
+	if err := c.do(ctx, "PATCH", Pathf("/secrets/%s", id), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) DeleteSecret(ctx context.Context, id string) error {
-	return c.do(ctx, "DELETE", fmt.Sprintf("/secrets/%s", id), nil, nil)
+	return c.do(ctx, "DELETE", Pathf("/secrets/%s", id), nil, nil)
 }
 
 // GetSecretsPublicKey returns the organization's active key pair. Its id is the
 // key_pair_id a sealed value is submitted with.
 func (c *Client) GetSecretsPublicKey(ctx context.Context) (*KeyPairData, error) {
 	var doc Document[KeyPairData]
-	if err := c.do(ctx, "GET", "/secrets/public-key", nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/secrets/public-key"), nil, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -114,7 +119,7 @@ func (c *Client) ListEnvironmentSecretIDs(ctx context.Context, environmentID str
 			} `json:"relationships"`
 		} `json:"data"`
 	}
-	if err := c.do(ctx, "GET", fmt.Sprintf("/environments/%s?include=secrets", environmentID), nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/environments/%s?include=secrets", environmentID), nil, &doc); err != nil {
 		return nil, err
 	}
 	ids := make([]string, 0, len(doc.Data.Relationships.Secrets.Data))
@@ -130,11 +135,11 @@ func (c *Client) AttachEnvironmentSecrets(ctx context.Context, environmentID str
 	body := struct {
 		Secrets []string `json:"secrets"`
 	}{Secrets: secretIDs}
-	return c.do(ctx, "POST", fmt.Sprintf("/environments/%s/secrets", environmentID), body, nil)
+	return c.do(ctx, "POST", Pathf("/environments/%s/secrets", environmentID), body, nil)
 }
 
 // DetachEnvironmentSecret detaches a secret from an environment without
 // deleting the secret itself.
 func (c *Client) DetachEnvironmentSecret(ctx context.Context, environmentID, secretID string) error {
-	return c.do(ctx, "DELETE", fmt.Sprintf("/environments/%s/secrets/%s", environmentID, secretID), nil, nil)
+	return c.do(ctx, "DELETE", Pathf("/environments/%s/secrets/%s", environmentID, secretID), nil, nil)
 }

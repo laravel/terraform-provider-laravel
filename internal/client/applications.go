@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 // ListApplications returns the organization's applications. filters maps
@@ -18,14 +17,14 @@ func (c *Client) ListApplications(ctx context.Context, filters map[string]string
 	} else {
 		query += "&include=defaultEnvironment"
 	}
-	return listAll[ApplicationData](ctx, c, "/applications"+query)
+	return listAll[ApplicationData](ctx, c, Pathf("/applications").withQuery(query))
 }
 
 // GetApplication fetches a single application. include=defaultEnvironment is
 // required: the API omits the relationships block unless it is asked for.
 func (c *Client) GetApplication(ctx context.Context, id string) (*ApplicationData, error) {
 	var doc Document[ApplicationData]
-	if err := c.do(ctx, "GET", fmt.Sprintf("/applications/%s?include=defaultEnvironment", id), nil, &doc); err != nil {
+	if err := c.do(ctx, "GET", Pathf("/applications/%s?include=defaultEnvironment", id), nil, &doc); err != nil {
 		return nil, err
 	}
 	app := doc.Data
@@ -57,7 +56,7 @@ func includedEnvironmentClusterID(included []ResourceObject, id string) *string 
 
 func (c *Client) CreateApplication(ctx context.Context, req CreateApplicationRequest) (*ApplicationData, error) {
 	var doc Document[ApplicationData]
-	if err := c.do(ctx, "POST", "/applications", req, &doc); err != nil {
+	if err := c.do(ctx, "POST", Pathf("/applications"), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
@@ -65,12 +64,12 @@ func (c *Client) CreateApplication(ctx context.Context, req CreateApplicationReq
 
 func (c *Client) UpdateApplication(ctx context.Context, id string, req UpdateApplicationRequest) (*ApplicationData, error) {
 	var doc Document[ApplicationData]
-	if err := c.do(ctx, "PATCH", fmt.Sprintf("/applications/%s", id), req, &doc); err != nil {
+	if err := c.do(ctx, "PATCH", Pathf("/applications/%s", id), req, &doc); err != nil {
 		return nil, err
 	}
 	return &doc.Data, nil
 }
 
 func (c *Client) DeleteApplication(ctx context.Context, id string) error {
-	return c.do(ctx, "DELETE", fmt.Sprintf("/applications/%s", id), nil, nil)
+	return c.do(ctx, "DELETE", Pathf("/applications/%s", id), nil, nil)
 }

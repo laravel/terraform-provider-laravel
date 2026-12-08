@@ -10,5 +10,5 @@ import "context"
 // (name, domain, tenancy, status) and carries no IP addresses at all. The
 // egress IP ranges come from the separate, unauthenticated /ip route.
 func (c *Client) ListEdgeNetworks(ctx context.Context, filters map[string]string) ([]EdgeNetworkData, error) {
-	return listAll[EdgeNetworkData](ctx, c, "/edge-networks"+filterQuery(filters))
+	return listAll[EdgeNetworkData](ctx, c, Pathf("/edge-networks").withQuery(filterQuery(filters)))
 }
