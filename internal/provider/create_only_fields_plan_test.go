@@ -489,15 +489,122 @@ func TestApplicationUnknownStarterKitPlan(t *testing.T) {
 }
 
 // TestApplicationStarterKitConflictPlan rejects a starter kit combined with a root
-// directory, which the API refuses.
+// directory, which the API refuses, and, on a new application, with
+// serving_mode or build_command, which the API refuses when it creates one from
+// a starter kit. Nothing is created.
 func TestApplicationStarterKitConflictPlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
+	f, baseURL := newFakeCloud(t)
+	kit := "  starter_kit = \"laravel\"\n"
+	refused := func(names string) *regexp.Regexp {
+		return regexp.MustCompile(`(?s)Starter kit cannot be combined with ` + names + `.*refuses`)
+	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config:      applicationConfig(baseURL, "  starter_kit = \"laravel\"\n  root_directory = \"apps/web\""),
+				Config:      applicationConfig(baseURL, kit+`  root_directory = "apps/web"`),
 				ExpectError: regexp.MustCompile(`Invalid Attribute Combination`),
+			},
+			{
+				Config:      applicationConfig(baseURL, kit+`  serving_mode = "static"`),
+				ExpectError: refused(`serving_mode`),
+			},
+			{
+				Config:      applicationConfig(baseURL, kit+`  build_command = "npm run build"`),
+				ExpectError: refused(`build_command`),
+			},
+			{
+				Config:      applicationConfig(baseURL, kit+"  serving_mode = \"static\"\n  build_command = \"npm run build\""),
+				ExpectError: refused(`serving_mode\s+and\s+build_command`),
+			},
+		},
+	})
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := len(f.appCreates); n != 0 {
+		t.Fatalf("a refused starter kit still sent %d creates", n)
+	}
+}
+
+// TestApplicationStarterKitConflictEdgesPlan covers the edges of the check: a
+// blank build_command, which Laravel Cloud ignores, goes through, and a
+// serving_mode known only at apply passes the first plan but is refused when
+// Terraform plans again with it, before the create is sent.
+func TestApplicationStarterKitConflictEdgesPlan(t *testing.T) {
+	t.Run("blank build_command", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{{
+				Config: applicationConfig(baseURL, "  starter_kit = \"laravel\"\n  build_command = \"   \""),
+				Check: func(*terraform.State) error {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if len(f.appCreates) != 1 || f.appCreates[0].StarterKit == nil {
+						return fmt.Errorf("want one create from the starter kit, got %+v", f.appCreates)
+					}
+					return nil
+				},
+			}},
+		})
+	})
+
+	t.Run("serving_mode known only at apply", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		config := providerCfg(baseURL) + `
+resource "laravel_cloud_application" "other" {
+  name       = "other-app"
+  repository = "acme/other"
+  region     = "us-east-2"
+}
+
+resource "laravel_cloud_application" "app" {
+  name                         = "monorepo-app"
+  repository                   = "acme/monorepo"
+  region                       = "us-east-2"
+  source_control_provider_type = "github"
+  starter_kit                  = "laravel"
+  # Unknown until laravel_cloud_application.other is created, then "static".
+  serving_mode = "${substr(laravel_cloud_application.other.id, 0, 0)}static"
+}
+`
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`(?s)Starter kit cannot be combined with serving_mode`),
+			}},
+		})
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.appCreates) != 1 || f.appCreates[0].Repository != "acme/other" {
+			t.Fatalf("want only the other application created, got %+v", f.appCreates)
+		}
+	})
+}
+
+// TestApplicationStarterKitConflictExistingPlan lets an existing application
+// record a starter kit next to serving_mode and build_command, as after an
+// import: only a create is refused.
+func TestApplicationStarterKitConflictExistingPlan(t *testing.T) {
+	_, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_application.app"
+	served := "  serving_mode = \"static\"\n  build_command = \"npm run build\"\n"
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: applicationConfig(baseURL, served)},
+			{
+				Config: applicationConfig(baseURL, served+`  starter_kit = "laravel"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+				}},
+			},
+			{
+				Config:           applicationConfig(baseURL, served+`  starter_kit = "laravel"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 			},
 		},
 	})
