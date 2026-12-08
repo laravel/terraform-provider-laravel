@@ -489,15 +489,64 @@ func TestApplicationUnknownStarterKitPlan(t *testing.T) {
 }
 
 // TestApplicationStarterKitConflictPlan rejects a starter kit combined with a root
-// directory, which the API refuses.
+// directory, which the API refuses, and, on a new application, with
+// serving_mode or build_command, which the API refuses when it creates one from
+// a starter kit. Nothing is created.
 func TestApplicationStarterKitConflictPlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
+	f, baseURL := newFakeCloud(t)
+	kit := "  starter_kit = \"laravel\"\n"
+	refused := func(names string) *regexp.Regexp {
+		return regexp.MustCompile(`(?s)Starter kit cannot be combined with ` + names + `.*refuses`)
+	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config:      applicationConfig(baseURL, "  starter_kit = \"laravel\"\n  root_directory = \"apps/web\""),
+				Config:      applicationConfig(baseURL, kit+`  root_directory = "apps/web"`),
 				ExpectError: regexp.MustCompile(`Invalid Attribute Combination`),
+			},
+			{
+				Config:      applicationConfig(baseURL, kit+`  serving_mode = "static"`),
+				ExpectError: refused(`serving_mode`),
+			},
+			{
+				Config:      applicationConfig(baseURL, kit+`  build_command = "npm run build"`),
+				ExpectError: refused(`build_command`),
+			},
+			{
+				Config:      applicationConfig(baseURL, kit+"  serving_mode = \"static\"\n  build_command = \"npm run build\""),
+				ExpectError: refused(`serving_mode\s+and\s+build_command`),
+			},
+		},
+	})
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := len(f.appCreates); n != 0 {
+		t.Fatalf("a refused starter kit still sent %d creates", n)
+	}
+}
+
+// TestApplicationStarterKitConflictExistingPlan lets an existing application
+// record a starter kit next to serving_mode and build_command, as after an
+// import: only a create is refused.
+func TestApplicationStarterKitConflictExistingPlan(t *testing.T) {
+	_, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_application.app"
+	served := "  serving_mode = \"static\"\n  build_command = \"npm run build\"\n"
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: applicationConfig(baseURL, served)},
+			{
+				Config: applicationConfig(baseURL, served+`  starter_kit = "laravel"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+				}},
+			},
+			{
+				Config:           applicationConfig(baseURL, served+`  starter_kit = "laravel"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 			},
 		},
 	})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -141,6 +142,8 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"laravel, laravel-react, nextjs or laravel-go. Laravel Cloud checks the value when it creates the " +
 					"application, so a starter kit it does not offer fails the apply, not the plan. repository then names a new GitHub " +
 					"repository (owner/name) to create, which must not exist yet, and source_control_provider_type must be github. " +
+					"It cannot be combined with root_directory, and the plan refuses serving_mode or build_command next to it on a new " +
+					"application, as Laravel Cloud would. " +
 					"It is used only when the application is created: on an existing application, a different starter kit is refused, " +
 					"and removing it only records the change. A plan that replaces the application, such as a new region, -replace or " +
 					"replace_triggered_by, is refused while it is set, because the new application would be created from the starter kit " +
@@ -684,7 +687,7 @@ func (starterKitPlanModifier) PlanModifyString(ctx context.Context, req planmodi
 		return
 	}
 	if req.State.Raw.IsNull() {
-		refuseStarterKitOnReplacement(ctx, req, resp)
+		refuseStarterKitOnCreate(ctx, req, resp)
 		return
 	}
 	// The plan for an existing application. Its starter kit can be the state's
@@ -700,15 +703,21 @@ func (starterKitPlanModifier) PlanModifyString(ctx context.Context, req planmodi
 			req.StateValue.ValueString(), req.PlanValue.ValueString()))
 }
 
-// refuseStarterKitOnReplacement refuses a starter kit in the plan for an
-// application that replaces an existing one. A new application may have one.
-func refuseStarterKitOnReplacement(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.Private == nil || req.PlanValue.IsNull() {
+// refuseStarterKitOnCreate refuses, in the plan for a create, a starter kit
+// that Laravel Cloud would refuse: on an application that replaces an existing
+// one, or with serving_mode or build_command.
+func refuseStarterKitOnCreate(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.PlanValue.IsNull() {
+		return
+	}
+	if req.Private == nil {
+		refuseStarterKitConflicts(ctx, req, resp)
 		return
 	}
 	r, replacing, diags := replacementOf(ctx, req.Private)
 	resp.Diagnostics.Append(diags...)
 	if !replacing {
+		refuseStarterKitConflicts(ctx, req, resp)
 		return
 	}
 	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot be set while the application is replaced",
@@ -721,14 +730,40 @@ func refuseStarterKitOnReplacement(ctx context.Context, req planmodifier.StringR
 			"with a new repository.", r.reason()))
 }
 
+// refuseStarterKitConflicts refuses serving_mode and build_command next to a
+// starter kit on a new application, which Laravel Cloud refuses when it creates
+// the application. Only the create is refused: on an existing application
+// either value, like the starter kit itself, may only be recorded. A value
+// known only at apply is left to Laravel Cloud.
+func refuseStarterKitConflicts(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.PlanValue.IsUnknown() {
+		return
+	}
+	var conflicts []string
+	for _, name := range []string{"serving_mode", "build_command"} {
+		var v types.String
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(name), &v)...)
+		if !v.IsNull() && !v.IsUnknown() {
+			conflicts = append(conflicts, name)
+		}
+	}
+	if len(conflicts) == 0 {
+		return
+	}
+	names := strings.Join(conflicts, " and ")
+	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot be combined with "+names,
+		fmt.Sprintf("Laravel Cloud refuses %[1]s when it creates an application from a starter kit. Remove %[1]s, "+
+			"or remove starter_kit to create the application from an existing repository.", names))
+}
+
 // providerChangeOnReplacePlanModifier refuses a new source_control_provider_type
 // on the application that replaces an existing one. By default, Terraform
 // deletes the application before it creates the replacement, and Laravel Cloud
 // checks the provider only then, so one it does not accept would leave no
-// application. On
-// its own, the provider goes with an update, which Laravel Cloud checks without
-// deleting anything. Only the plan for the replacement sees the provider the
-// create would send: under ignore_changes, the first pass has the state's.
+// application. On its own, the provider goes with an update, which Laravel
+// Cloud checks without deleting anything. Only the plan for the replacement
+// sees the provider the create would send: under ignore_changes, the first pass
+// has the state's.
 type providerChangeOnReplacePlanModifier struct{}
 
 func (providerChangeOnReplacePlanModifier) Description(context.Context) string {
