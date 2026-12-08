@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,11 +15,37 @@ import (
 
 // running stops and starts an environment. Starting deploys it, and
 // the environment reports itself running only once that deployment succeeds,
-// so the apply waits for it and the next plan is empty.
+// so the apply waits for it and the next plan is empty. Once it runs again, a
+// command runs on it, which reuses the deployed environment rather than
+// deploying another.
 func TestAccEnvironment_running(t *testing.T) {
 	name := testAccName()
 	const env = "laravel_cloud_environment.test"
-	var envID, deploymentID string
+	const command = "laravel_cloud_command.test"
+	var envID, deploymentID, commandID string
+
+	// A command runs after the create returns, so the test waits for it to
+	// finish, and requires it to succeed with the version in its output.
+	waitForCommand := func(id string) error {
+		for start := time.Now(); ; time.Sleep(5 * time.Second) {
+			c, err := testAccClient().GetCommand(context.Background(), id)
+			if err != nil {
+				return err
+			}
+			switch c.Attributes.Status {
+			case "command.success":
+				if c.Attributes.Output == nil || !strings.Contains(*c.Attributes.Output, "Laravel Framework") {
+					return fmt.Errorf("command %s succeeded without the version in its output: %v", id, c.Attributes.Output)
+				}
+				return nil
+			case "command.failure":
+				return fmt.Errorf("command %s failed: %+v", id, c.Attributes)
+			}
+			if time.Since(start) > 5*time.Minute {
+				return fmt.Errorf("command %s did not finish in 5 minutes: status %q", id, c.Attributes.Status)
+			}
+		}
+	}
 
 	// The first deployment must be done before the environment is stopped:
 	// stopping cancels a deployment in progress, or refuses once it is too
@@ -82,9 +109,42 @@ func TestAccEnvironment_running(t *testing.T) {
 				Config:           testAccEnvironmentRunningConfig(name, "running = true"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 			},
+			// The running environment also takes a command, which runs on
+			// its own after the create.
+			{
+				Config: testAccEnvironmentRunningConfig(name, "running = true") + testAccCommandConfig,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(command, "command", "php artisan --version"),
+					resource.TestCheckResourceAttrSet(command, "status"),
+					func(s *terraform.State) error {
+						commandID = s.RootModule().Resources[command].Primary.ID
+						return waitForCommand(commandID)
+					},
+				),
+			},
+			// The next plan refreshes the finished command and runs nothing
+			// again.
+			{
+				Config:           testAccEnvironmentRunningConfig(name, "running = true") + testAccCommandConfig,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrPtr(command, "id", &commandID),
+					resource.TestCheckResourceAttr(command, "status", "command.success"),
+					resource.TestCheckResourceAttr(command, "exit_code", "0"),
+					resource.TestMatchResourceAttr(command, "output", regexp.MustCompile(`Laravel Framework`)),
+				),
+			},
 		},
 	})
 }
+
+// testAccCommandConfig runs a command on the test environment.
+const testAccCommandConfig = `
+resource "laravel_cloud_command" "test" {
+  environment_id = laravel_cloud_environment.test.id
+  command        = "php artisan --version"
+}
+`
 
 func testAccEnvironmentRunningConfig(name, running string) string {
 	return fmt.Sprintf(`
