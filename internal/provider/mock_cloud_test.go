@@ -345,6 +345,15 @@ func refuseSourceControlProvider(w http.ResponseWriter, provider *string) bool {
 	return true
 }
 
+// fakeCreateProvider is the source control provider a create looks its
+// repository up on; the fake's default is GitHub.
+func fakeCreateProvider(req client.CreateApplicationRequest) string {
+	if req.SourceControlProviderType != nil {
+		return *req.SourceControlProviderType
+	}
+	return "github"
+}
+
 func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 	var req client.CreateApplicationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -364,22 +373,18 @@ func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 
 	// Like the real API, a starter kit only creates a new repository. Here a
-	// repository exists once an application was created from it, which a
-	// starter kit did or a create without one needed.
+	// repository exists once an application was created from it on the same
+	// provider, which a starter kit did or a create without one needed.
 	if req.StarterKit != nil {
 		for _, earlier := range f.appCreates {
-			if strings.EqualFold(earlier.Repository, req.Repository) {
+			if strings.EqualFold(earlier.Repository, req.Repository) && fakeCreateProvider(earlier) == fakeCreateProvider(req) {
 				writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("The repository already exists. Starter kits always create a new repository."))
 				return
 			}
 		}
 	}
 
-	// The repository's provider; the fake's default is GitHub.
-	provider := "github"
-	if req.SourceControlProviderType != nil {
-		provider = *req.SourceControlProviderType
-	}
+	provider := fakeCreateProvider(req)
 	f.seq++
 	id := fmt.Sprintf("app-%d", f.seq)
 	app := &client.ApplicationData{

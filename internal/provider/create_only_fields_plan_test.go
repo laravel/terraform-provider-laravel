@@ -241,6 +241,58 @@ func TestApplicationStarterKitReplacementPlan(t *testing.T) {
 		})
 	})
 
+	// A region known only at apply time is refused too: Terraform plans a
+	// replacement for any value it cannot compare, and the apply then deletes
+	// the application even when the region turns out unchanged, as it does
+	// here.
+	t.Run("region unknown until apply", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		app := func(region, extra string) string {
+			return providerCfg(baseURL) + fmt.Sprintf(`
+resource "laravel_cloud_application" "other" {
+  name       = "other-app"
+  repository = "acme/other"
+  region     = "us-east-2"
+}
+
+resource "laravel_cloud_application" "app" {
+  name                         = "enterprise-app"
+  repository                   = "acme/app"
+  region                       = %s
+  source_control_provider_type = "github"
+%s
+}
+`, region, extra)
+		}
+		// Unknown until laravel_cloud_application.other is created, then
+		// us-east-2.
+		unknown := `"${substr(laravel_cloud_application.other.id, 0, 0)}us-east-2"`
+
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: sourceControlProviderAppConfig(baseURL, "us-east-2", "github", kit)},
+				{
+					Config:      app(unknown, kit),
+					ExpectError: refused("region"),
+				},
+				{
+					Config:           app(unknown, ""),
+					ConfigPlanChecks: expect(plancheck.ResourceActionDestroyBeforeCreate),
+					Check: func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						last := f.appCreates[len(f.appCreates)-1]
+						if len(f.appCreates) != 3 || last.Repository != "acme/app" || last.Region != "us-east-2" || last.StarterKit != nil {
+							return fmt.Errorf("want acme/app created again in us-east-2 without a starter kit, as the third create; have %d creates, last %+v", len(f.appCreates), last)
+						}
+						return nil
+					},
+				},
+			},
+		})
+	})
+
 	// A starter kit set after the application was created, as after an
 	// import, would be sent by a replacement just the same.
 	t.Run("starter kit recorded later", func(t *testing.T) {
