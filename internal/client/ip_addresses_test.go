@@ -54,8 +54,9 @@ func TestListIPAddressesDecodesRegionKeyedResponse(t *testing.T) {
 	}
 }
 
-// A region-filtered request drops the outer keying and returns the addresses
-// directly, so it needs a different decode path than the unfiltered call.
+// A region-filtered request usually drops the outer keying and returns the
+// addresses directly, so it needs a different decode path than the unfiltered
+// call.
 func TestListIPAddressesRegionFiltered(t *testing.T) {
 	var gotQuery string
 
@@ -83,6 +84,60 @@ func TestListIPAddressesRegionFiltered(t *testing.T) {
 		if got[i] != want[i] {
 			t.Errorf("address %d = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+// A region-filtered request can also be answered keyed by region, as the
+// unfiltered one is, or with an empty array when Laravel Cloud lists no
+// addresses for the region. Read as the addresses directly, the keyed answer
+// came back as an empty list with no error, so an allowlist built from it
+// allowed nothing.
+func TestListIPAddressesRegionFilteredShapes(t *testing.T) {
+	use2 := []string{"18.219.49.68", "2600:1f16:147c:c700::/56", "3.147.129.242"}
+	for _, tc := range []struct {
+		name string
+		body string
+		want []string
+	}{
+		{"addresses", `{"ipv4": ["3.147.129.242", "18.219.49.68"], "ipv6": ["2600:1f16:147c:c700::/56"]}`, use2},
+		{"keyed by region", `{"us-east-2": {"ipv4": ["3.147.129.242", "18.219.49.68"], "ipv6": ["2600:1f16:147c:c700::/56"]}}`, use2},
+		{"keyed by region, with others", ipBody, use2},
+		{"keyed by other regions only", `{"eu-west-1": {"ipv4": ["52.19.1.1"], "ipv6": ["2a05:d018::/56"]}}`, []string{}},
+		{"empty array", `[]`, []string{}},
+		{"only ipv4", `{"ipv4": ["3.147.129.242"]}`, []string{"3.147.129.242"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if got := r.URL.Query().Get("region"); got != "us-east-2" {
+					t.Errorf("region param = %q, want us-east-2", got)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			got, err := NewClient("token", WithBaseURL(srv.URL+"/api")).ListIPAddresses(context.Background(), "us-east-2")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A non-empty array isn't a shape Laravel Cloud answers with, so it is an
+// error rather than an empty list.
+func TestListIPAddressesRegionFilteredUnexpectedList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`["3.147.129.242"]`))
+	}))
+	defer srv.Close()
+
+	if _, err := NewClient("token", WithBaseURL(srv.URL+"/api")).ListIPAddresses(context.Background(), "us-east-2"); err == nil {
+		t.Fatal("expected an error for a list response, got nil")
 	}
 }
 
