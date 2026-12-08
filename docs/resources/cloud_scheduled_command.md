@@ -61,7 +61,7 @@ resource "laravel_cloud_scheduled_command" "prune_models" {
 ### Required
 
 - `command` (String) The command to run (max 500 chars), such as "php artisan reports:send". Each command can be scheduled only once per instance.
-- `instance_id` (String) Parent instance ID.
+- `instance_id` (String) Parent instance ID: an app instance, or a service instance with sleep_with_app = false. Laravel Cloud refuses a scheduled command on a managed queue, and on a service instance that scales to zero with the app.
 - `schedule` (String) A five-field cron expression, evaluated in UTC (such as "0 3 * * *"). The @yearly, @annually, @monthly, @weekly, @daily, @midnight and @hourly descriptors are also accepted.
 
 ### Optional

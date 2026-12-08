@@ -52,8 +52,9 @@ func (r *ScheduledCommandResource) Schema(_ context.Context, _ resource.SchemaRe
 				},
 			},
 			"instance_id": schema.StringAttribute{
-				Required:    true,
-				Description: "Parent instance ID.",
+				Required: true,
+				Description: "Parent instance ID: an app instance, or a service instance with sleep_with_app = false. " +
+					"Laravel Cloud refuses a scheduled command on a managed queue, and on a service instance that scales to zero with the app.",
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.RequiresReplace(),
 				},

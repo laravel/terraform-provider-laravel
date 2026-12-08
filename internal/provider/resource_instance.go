@@ -174,9 +174,11 @@ func (r *InstanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				Description: "Memory usage, in percent (50-95), above which the instance scales out. Leave unset for the platform default. Not allowed with scaling_type \"none\".",
 			},
 			"sleep_with_app": schema.BoolAttribute{
-				Optional:    true,
-				Computed:    true,
-				Description: "Whether the instance's replicas scale to zero along with the app, waking when it does. Only for service instances.",
+				Optional: true,
+				Computed: true,
+				Description: "Whether the instance's replicas scale to zero along with the app, waking when it does. Only for service instances. " +
+					"Laravel Cloud refuses scheduled commands on a service instance that does, and refuses turning it on for one that has them, " +
+					"so set it to false on a service instance with a laravel_cloud_scheduled_command.",
 				PlanModifiers: []planmodifier.Bool{
 					boolplanmodifier.UseStateForUnknown(),
 				},
