@@ -527,6 +527,64 @@ func TestApplicationStarterKitConflictPlan(t *testing.T) {
 	}
 }
 
+// TestApplicationStarterKitConflictEdgesPlan covers the edges of the check: a
+// blank build_command, which Laravel Cloud ignores, goes through, and a
+// serving_mode known only at apply passes the first plan but is refused when
+// Terraform plans again with it, before the create is sent.
+func TestApplicationStarterKitConflictEdgesPlan(t *testing.T) {
+	t.Run("blank build_command", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{{
+				Config: applicationConfig(baseURL, "  starter_kit = \"laravel\"\n  build_command = \"   \""),
+				Check: func(*terraform.State) error {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if len(f.appCreates) != 1 || f.appCreates[0].StarterKit == nil {
+						return fmt.Errorf("want one create from the starter kit, got %+v", f.appCreates)
+					}
+					return nil
+				},
+			}},
+		})
+	})
+
+	t.Run("serving_mode known only at apply", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		config := providerCfg(baseURL) + `
+resource "laravel_cloud_application" "other" {
+  name       = "other-app"
+  repository = "acme/other"
+  region     = "us-east-2"
+}
+
+resource "laravel_cloud_application" "app" {
+  name                         = "monorepo-app"
+  repository                   = "acme/monorepo"
+  region                       = "us-east-2"
+  source_control_provider_type = "github"
+  starter_kit                  = "laravel"
+  # Unknown until laravel_cloud_application.other is created, then "static".
+  serving_mode = "${substr(laravel_cloud_application.other.id, 0, 0)}static"
+}
+`
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{{
+				Config:      config,
+				ExpectError: regexp.MustCompile(`(?s)Starter kit cannot be combined with serving_mode`),
+			}},
+		})
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.appCreates) != 1 || f.appCreates[0].Repository != "acme/other" {
+			t.Fatalf("want only the other application created, got %+v", f.appCreates)
+		}
+	})
+}
+
 // TestApplicationStarterKitConflictExistingPlan lets an existing application
 // record a starter kit next to serving_mode and build_command, as after an
 // import: only a create is refused.

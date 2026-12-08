@@ -733,8 +733,11 @@ func refuseStarterKitOnCreate(ctx context.Context, req planmodifier.StringReques
 // refuseStarterKitConflicts refuses serving_mode and build_command next to a
 // starter kit on a new application, which Laravel Cloud refuses when it creates
 // the application. Only the create is refused: on an existing application
-// either value, like the starter kit itself, may only be recorded. A value
-// known only at apply is left to Laravel Cloud.
+// either value, like the starter kit itself, may only be recorded. Laravel
+// Cloud ignores a blank build_command, so only a nonblank one is refused. A
+// value known only at apply passes the first plan; Terraform plans again with
+// it before the create, and the check refuses it then, before anything is
+// sent.
 func refuseStarterKitConflicts(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if req.PlanValue.IsUnknown() {
 		return
@@ -743,7 +746,7 @@ func refuseStarterKitConflicts(ctx context.Context, req planmodifier.StringReque
 	for _, name := range []string{"serving_mode", "build_command"} {
 		var v types.String
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(name), &v)...)
-		if !v.IsNull() && !v.IsUnknown() {
+		if !v.IsNull() && !v.IsUnknown() && strings.TrimSpace(v.ValueString()) != "" {
 			conflicts = append(conflicts, name)
 		}
 	}
