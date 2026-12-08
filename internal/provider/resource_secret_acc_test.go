@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -63,6 +64,9 @@ func TestAccSecret_attachToEnvironment(t *testing.T) {
 				),
 			},
 			{
+				// Laravel Cloud records updated_at to the second, so the
+				// rotation waits for the next one.
+				PreConfig: func() { time.Sleep(1100 * time.Millisecond) },
 				// Only the value changes, so only the value can move updated_at.
 				Config: testAccSecretConfig(name, key, "second-value", notes),
 				ConfigPlanChecks: resource.ConfigPlanChecks{

@@ -76,7 +76,17 @@ func TestAccStorageBucketKey_basic(t *testing.T) {
 				},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					func(s *terraform.State) error {
+						// The new key has the old one's name, so the old key
+						// is checked by its ID: a replacement that left it
+						// behind would leave its credentials working.
+						oldID := keyID
 						keyID = s.RootModule().Resources[addr].Primary.ID
+						if keyID == oldID {
+							return fmt.Errorf("key %s was not replaced", oldID)
+						}
+						if _, err := testAccClient().GetStorageBucketKey(context.Background(), oldID); !client.IsNotFound(err) {
+							return fmt.Errorf("replaced key %s still exists (err: %v)", oldID, err)
+						}
 						return testAccCheckBucketKeys(bucketID, map[string]string{
 							name + "-initial": "read_write",
 							name + "-renamed": "read_write",
@@ -100,23 +110,24 @@ func TestAccStorageBucketKey_basic(t *testing.T) {
 }
 
 // testAccCheckBucketKeys checks with the API that the bucket has exactly the
-// keys named, with those permissions.
+// keys named, one of each, with those permissions.
 func testAccCheckBucketKeys(bucketID string, want map[string]string) error {
 	keys, err := testAccClient().ListStorageBucketKeys(context.Background(), bucketID)
 	if err != nil {
 		return err
 	}
-	got := map[string]string{}
+	var got []string
+	ok := len(keys) == len(want)
+	seen := map[string]bool{}
 	for _, k := range keys {
-		got[k.Attributes.Name] = k.Attributes.Permission
-	}
-	if len(got) != len(want) {
-		return fmt.Errorf("bucket %s has keys %v, want %v", bucketID, got, want)
-	}
-	for n, p := range want {
-		if got[n] != p {
-			return fmt.Errorf("bucket %s has keys %v, want %v", bucketID, got, want)
+		got = append(got, k.Attributes.Name+"="+k.Attributes.Permission)
+		if want[k.Attributes.Name] != k.Attributes.Permission || seen[k.Attributes.Name] {
+			ok = false
 		}
+		seen[k.Attributes.Name] = true
+	}
+	if !ok {
+		return fmt.Errorf("bucket %s has keys %v, want one each of %v", bucketID, got, want)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
 // TestAccDataSources_listsAndFilters reads the data sources
@@ -190,8 +192,9 @@ data "laravel_cloud_database_clusters" "none" {
 // TestAccDataSources_catalogs reads the data sources that list what Laravel
 // Cloud offers. They create nothing, so the test only checks that each answers
 // with the values the other acceptance tests rely on, and that the region
-// filter on the IP addresses works: two regions' lists are both part of the
-// full list and share no address, which fails if the filter is ignored.
+// filter on the IP addresses works: the filtered list is exactly what the
+// unfiltered API response lists for that region, which fails if the filter is
+// ignored wherever Laravel Cloud has more than one region.
 func TestAccDataSources_catalogs(t *testing.T) {
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
@@ -211,10 +214,6 @@ data "laravel_cloud_ip_addresses" "all" {}
 
 data "laravel_cloud_ip_addresses" "use2" {
   region = "us-east-2"
-}
-
-data "laravel_cloud_ip_addresses" "euc1" {
-  region = "eu-central-1"
 }
 `,
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -236,10 +235,8 @@ data "laravel_cloud_ip_addresses" "euc1" {
 					resource.TestCheckResourceAttrSet("data.laravel_cloud_instance_sizes.all", "sizes.0.memory_mib"),
 
 					testAccCheckListNotEmpty("data.laravel_cloud_ip_addresses.use2", "ip_addresses"),
-					testAccCheckListNotEmpty("data.laravel_cloud_ip_addresses.euc1", "ip_addresses"),
 					testAccCheckListSubset("data.laravel_cloud_ip_addresses.use2", "data.laravel_cloud_ip_addresses.all", "ip_addresses"),
-					testAccCheckListSubset("data.laravel_cloud_ip_addresses.euc1", "data.laravel_cloud_ip_addresses.all", "ip_addresses"),
-					testAccCheckListsDisjoint("data.laravel_cloud_ip_addresses.use2", "data.laravel_cloud_ip_addresses.euc1", "ip_addresses"),
+					testAccCheckRegionIPAddresses("data.laravel_cloud_ip_addresses.use2", "us-east-2"),
 				),
 			},
 		},
@@ -291,22 +288,29 @@ func testAccCheckListSubset(subAddr, allAddr, list string) resource.TestCheckFun
 	}
 }
 
-// testAccCheckListsDisjoint checks that two data sources' lists of strings
-// share no item.
-func testAccCheckListsDisjoint(addrA, addrB, list string) resource.TestCheckFunc {
+// testAccCheckRegionIPAddresses checks that an IP addresses data source
+// filtered to a region lists exactly what the unfiltered API response lists
+// for that region. The unfiltered response is keyed by region, so it shows
+// which addresses belong where without going through the filter.
+func testAccCheckRegionIPAddresses(addr, region string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
-		a, err := testAccListItems(s, addrA, list)
+		got, err := testAccListItems(s, addr, "ip_addresses")
 		if err != nil {
 			return err
 		}
-		b, err := testAccListItems(s, addrB, list)
-		if err != nil {
+		var byRegion client.IPAddressesResponse
+		if err := testAccClient().Do(context.Background(), "GET", "/ip", nil, &byRegion); err != nil {
 			return err
 		}
-		for _, v := range a {
-			if slices.Contains(b, v) {
-				return fmt.Errorf("%s and %s both list %q", addrA, addrB, v)
-			}
+		r, ok := byRegion[region]
+		if !ok {
+			return fmt.Errorf("the unfiltered response lists no addresses for %s", region)
+		}
+		want := slices.Concat(r.IPv4, r.IPv6)
+		slices.Sort(want)
+		got = slices.Sorted(slices.Values(got))
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("%s lists %v, but the unfiltered response lists %v for %s", addr, got, want, region)
 		}
 		return nil
 	}
