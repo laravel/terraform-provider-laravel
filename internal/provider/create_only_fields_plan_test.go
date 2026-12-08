@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
 
 func applicationConfig(baseURL, extra string) string {
@@ -285,6 +286,111 @@ resource "laravel_cloud_application" "app" {
 						last := f.appCreates[len(f.appCreates)-1]
 						if len(f.appCreates) != 3 || last.Repository != "acme/app" || last.Region != "us-east-2" || last.StarterKit != nil {
 							return fmt.Errorf("want acme/app created again in us-east-2 without a starter kit, as the third create; have %d creates, last %+v", len(f.appCreates), last)
+						}
+						return nil
+					},
+				},
+			},
+		})
+	})
+
+	// Terraform creates a replacement from the configuration as written, not
+	// with lifecycle ignore_changes applied, so the check follows what the
+	// create would send: an ignored starter kit in the configuration is
+	// refused, and one ignored in state, but removed from the configuration,
+	// is not.
+	ignored := "\n  lifecycle {\n    ignore_changes = [starter_kit]\n  }"
+	t.Run("starter kit added under ignore_changes", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: sourceControlProviderAppConfig(baseURL, "us-east-2", "github", "")},
+				{
+					Config:      sourceControlProviderAppConfig(baseURL, "eu-west-1", "github", kit+ignored),
+					ExpectError: refused("region"),
+				},
+				// Nothing was deleted.
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "us-east-2", "github", ""),
+					ConfigPlanChecks: empty,
+					Check: func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						if len(f.apps) != 1 || len(f.appCreates) != 1 {
+							return fmt.Errorf("want 1 application, created once; have %d applications, %d creates", len(f.apps), len(f.appCreates))
+						}
+						return nil
+					},
+				},
+			},
+		})
+	})
+	t.Run("starter kit removed under ignore_changes", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: sourceControlProviderAppConfig(baseURL, "us-east-2", "github", kit)},
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "eu-west-1", "github", ignored),
+					ConfigPlanChecks: expect(plancheck.ResourceActionDestroyBeforeCreate),
+					Check:            createdWithoutStarterKit(f, 2, "eu-west-1"),
+				},
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "eu-west-1", "github", ignored),
+					ConfigPlanChecks: empty,
+				},
+			},
+		})
+	})
+
+	// replace_triggered_by, like -replace, replaces the application without a
+	// change the provider can name.
+	t.Run("replace_triggered_by", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		apps := func(otherName, extra string) string {
+			return providerCfg(baseURL) + fmt.Sprintf(`
+resource "laravel_cloud_application" "other" {
+  name       = %q
+  repository = "acme/other"
+  region     = "us-east-2"
+}
+
+resource "laravel_cloud_application" "app" {
+  name                         = "enterprise-app"
+  repository                   = "acme/app"
+  region                       = "us-east-2"
+  source_control_provider_type = "github"
+%s
+
+  lifecycle {
+    replace_triggered_by = [laravel_cloud_application.other.name]
+  }
+}
+`, otherName, extra)
+		}
+
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_2_0)},
+			Steps: []resource.TestStep{
+				{Config: apps("other-app", kit)},
+				{
+					Config:      apps("renamed-app", kit),
+					ExpectError: regexp.MustCompile(`(?s)Starter kit cannot be set while the application is replaced.*This\s+plan\s+replaces`),
+				},
+				{
+					Config:           apps("renamed-app", ""),
+					ConfigPlanChecks: expect(plancheck.ResourceActionDestroyBeforeCreate),
+					Check: func(*terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						last := f.appCreates[len(f.appCreates)-1]
+						if len(f.appCreates) != 3 || last.Repository != "acme/app" || last.StarterKit != nil {
+							return fmt.Errorf("want acme/app created again without a starter kit, as the third create; have %d creates, last %+v", len(f.appCreates), last)
 						}
 						return nil
 					},

@@ -138,10 +138,12 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"application, so a starter kit it does not offer fails the apply, not the plan. repository then names a new GitHub " +
 					"repository (owner/name) to create, which must not exist yet, and source_control_provider_type must be github. " +
 					"It is used only when the application is created: on an existing application, a different starter kit is refused, " +
-					"and removing it only records the change. A plan that replaces the application, such as a new region, is refused " +
-					"while it is set, because the new application would be created from the starter kit into a repository that " +
-					"already exists: remove it in the same change, and the new application is created from the repository. " +
-					"That check cannot see -replace or replace_triggered_by, so remove it before using them. " +
+					"and removing it only records the change. A plan that replaces the application, such as a new region, -replace or " +
+					"replace_triggered_by, is refused while it is set, because the new application would be created from the starter kit " +
+					"into a repository that already exists: remove it in the same change, and the new application is created from the " +
+					"repository. lifecycle ignore_changes does not hide it, because Terraform creates a replacement from the configuration " +
+					"as written. Terraform plans the replacement of a tainted application as a new application, so remove it before " +
+					"replacing a tainted one. " +
 					"The API never reports it back, so the first plan after an import shows it being added; applying that plan only records the value.",
 				Validators: []validator.String{
 					// No fixed list: Laravel Cloud adds starter kits often, and
@@ -441,6 +443,12 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
+	// The plan's replacement marker is for planning only; an update is no
+	// replacement, so state doesn't keep it.
+	if resp.Private != nil {
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, replacementKey, nil)...)
+	}
+
 	updateReq := client.UpdateApplicationRequest{}
 	if !plan.Name.Equal(state.Name) {
 		v := plan.Name.ValueString()
@@ -582,19 +590,61 @@ func rootDirectoryClearedDetail(dir string) string {
 // provider. Whatever Cloud reads from the repository follows them.
 var repositorySource = followsAttributes{"repository", "source_control_provider_type"}
 
+// replacementKey is the private state key through which the plan for an
+// existing application tells the plan for its replacement that it is one.
+// Terraform plans a replacement in a second pass, from a null prior state, with
+// the configuration as written rather than with lifecycle ignore_changes
+// applied, and hands it the first pass's private state. Only that second pass
+// sees what the create will send.
+const replacementKey = "replacement"
+
+// replacement is the value of replacementKey. ReplacedBy names the attribute
+// whose change replaces the application, or is empty when something the
+// provider cannot see replaces it, such as -replace or replace_triggered_by.
+type replacement struct {
+	ReplacedBy string `json:"replaced_by"`
+}
+
+// privateGetter is the private state of a plan request.
+type privateGetter interface {
+	GetKey(context.Context, string) ([]byte, diag.Diagnostics)
+}
+
+// markReplacement records, in the plan for an existing application, what would
+// replace it, for the second pass that plans the replacement.
+func markReplacement(ctx context.Context, config tfsdk.Config, state tfsdk.State, p privateSetter) diag.Diagnostics {
+	attr, diags := applicationReplacedBy(ctx, config, state)
+	b, _ := json.Marshal(replacement{ReplacedBy: attr})
+	return append(diags, p.SetKey(ctx, replacementKey, b)...)
+}
+
+// replacementOf reads what replaces the application that a create replaces,
+// and reports false for a new application.
+func replacementOf(ctx context.Context, p privateGetter) (replacement, bool, diag.Diagnostics) {
+	var r replacement
+	b, diags := p.GetKey(ctx, replacementKey)
+	if len(b) == 0 {
+		return r, false, diags
+	}
+	// The value is always written by markReplacement; one that doesn't parse
+	// still marks a replacement, for a reason unknown.
+	_ = json.Unmarshal(b, &r)
+	return r, true, diags
+}
+
 // starterKitPlanModifier refuses a different starter kit on an existing
-// application, and a starter kit in the same plan as a change that replaces
-// the application. A different starter kit used to replace the application,
-// which destroyed it and its environments before Laravel Cloud checked the new
-// kit. Any replacement sends the starter kit again when it creates the new
-// application, and a starter kit needs a repository that does not exist yet,
-// while the old application's repository stays, so the create fails after the
-// delete. Removing the starter kit, or setting one after an import, only
-// records the value.
+// application, and a starter kit on the application that replaces it. A
+// different starter kit used to replace the application, which destroyed it
+// and its environments before Laravel Cloud checked the new kit. A
+// replacement sends its starter kit when it creates the new application, and a
+// starter kit needs a repository that does not exist yet, while the old
+// application's repository stays, so the create fails after the delete.
+// Removing the starter kit, or setting one after an import, only records the
+// value.
 type starterKitPlanModifier struct{}
 
 func (starterKitPlanModifier) Description(context.Context) string {
-	return "Refuses a different starter kit on an existing application, and a starter kit in a plan that replaces the application."
+	return "Refuses a different starter kit on an existing application, and a starter kit on the application that replaces it."
 }
 
 func (m starterKitPlanModifier) MarkdownDescription(ctx context.Context) string {
@@ -602,29 +652,51 @@ func (m starterKitPlanModifier) MarkdownDescription(ctx context.Context) string 
 }
 
 func (starterKitPlanModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.PlanValue.IsNull() {
+	if req.Plan.Raw.IsNull() {
 		return
 	}
-	if !req.StateValue.IsNull() && !req.PlanValue.IsUnknown() && !req.PlanValue.Equal(req.StateValue) {
-		resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot change",
-			fmt.Sprintf("This application was created from the %q starter kit, and a starter kit is used only when an application "+
-				"is created. To create an application from %q, add a new laravel_cloud_application with a new repository. "+
-				"To stop recording the starter kit here, remove starter_kit from the configuration.",
-				req.StateValue.ValueString(), req.PlanValue.ValueString()))
+	if req.State.Raw.IsNull() {
+		refuseStarterKitOnReplacement(ctx, req, resp)
 		return
 	}
-	attr, diags := applicationReplacedBy(ctx, req.Config, req.State)
+	// The plan for an existing application. Its starter kit can be the state's
+	// under ignore_changes, so the plan for a replacement checks the one the
+	// create would send.
+	if resp.Private != nil {
+		resp.Diagnostics.Append(markReplacement(ctx, req.Config, req.State, resp.Private)...)
+	}
+	if req.StateValue.IsNull() || req.PlanValue.IsNull() || req.PlanValue.IsUnknown() || req.PlanValue.Equal(req.StateValue) {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot change",
+		fmt.Sprintf("This application was created from the %q starter kit, and a starter kit is used only when an application "+
+			"is created. To create an application from %q, add a new laravel_cloud_application with a new repository. "+
+			"To stop recording the starter kit here, remove starter_kit from the configuration.",
+			req.StateValue.ValueString(), req.PlanValue.ValueString()))
+}
+
+// refuseStarterKitOnReplacement refuses a starter kit in the plan for an
+// application that replaces an existing one. A new application may have one.
+func refuseStarterKitOnReplacement(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.Private == nil || req.PlanValue.IsNull() {
+		return
+	}
+	r, replacing, diags := replacementOf(ctx, req.Private)
 	resp.Diagnostics.Append(diags...)
-	if attr == "" {
+	if !replacing {
 		return
+	}
+	reason := "This plan replaces the application"
+	if r.ReplacedBy != "" {
+		reason = fmt.Sprintf("Changing %s replaces the application", r.ReplacedBy)
 	}
 	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot be set while the application is replaced",
-		fmt.Sprintf("Changing %[1]s replaces the application: Terraform deletes it, with its environments, before it creates "+
-			"the new one, and the new one would be created from the starter kit. A starter kit always creates a new repository, "+
-			"and Laravel Cloud refuses one that already exists, so the create could fail and leave no application. "+
-			"Remove starter_kit from the configuration, in this change or before it, and the new application is created "+
-			"from the repository instead. To create an application from a starter kit, add a new laravel_cloud_application "+
-			"with a new repository.", attr))
+		fmt.Sprintf("%s: Terraform deletes it, with its environments, before it creates the new one, and the new one "+
+			"would be created from the starter kit. A starter kit always creates a new repository, and Laravel Cloud "+
+			"refuses one that already exists, so the create could fail and leave no application. Remove starter_kit "+
+			"from the configuration, in this change or before it, and the new application is created from the "+
+			"repository instead. To create an application from a starter kit, add a new laravel_cloud_application "+
+			"with a new repository.", reason))
 }
 
 // providerChangeOnReplacePlanModifier refuses a new source_control_provider_type
