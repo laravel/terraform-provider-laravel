@@ -9,6 +9,15 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.12.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.12.0...v1.12.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* check every ID before it goes into a request path ([#88](https://github.com/laravel/terraform-provider-laravel/issues/88)) ([c493fbb](https://github.com/laravel/terraform-provider-laravel/commit/c493fbb0ed38c135c8b4618f36a1b298fb5e2a60))
+* read a region's IP addresses from every response Laravel Cloud gives ([#84](https://github.com/laravel/terraform-provider-laravel/issues/84)) ([5bace40](https://github.com/laravel/terraform-provider-laravel/commit/5bace40a8212a9d9be4f2df015e96b7ff2f37c5b))
+* refuse a starter kit with serving_mode or build_command on a new application ([#87](https://github.com/laravel/terraform-provider-laravel/issues/87)) ([6c1df5f](https://github.com/laravel/terraform-provider-laravel/commit/6c1df5f249812bedd890c74144595a5bb4921923))
+
 ## [1.12.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.11.0...v1.12.0) (2026-12-08)
 
 
