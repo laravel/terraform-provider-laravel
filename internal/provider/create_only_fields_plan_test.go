@@ -351,39 +351,18 @@ resource "laravel_cloud_application" "app" {
 	// change the provider can name.
 	t.Run("replace_triggered_by", func(t *testing.T) {
 		f, baseURL := newFakeCloud(t)
-		apps := func(otherName, extra string) string {
-			return providerCfg(baseURL) + fmt.Sprintf(`
-resource "laravel_cloud_application" "other" {
-  name       = %q
-  repository = "acme/other"
-  region     = "us-east-2"
-}
-
-resource "laravel_cloud_application" "app" {
-  name                         = "enterprise-app"
-  repository                   = "acme/app"
-  region                       = "us-east-2"
-  source_control_provider_type = "github"
-%s
-
-  lifecycle {
-    replace_triggered_by = [laravel_cloud_application.other.name]
-  }
-}
-`, otherName, extra)
-		}
 
 		resource.Test(t, resource.TestCase{
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_2_0)},
 			Steps: []resource.TestStep{
-				{Config: apps("other-app", kit)},
+				{Config: replaceTriggeredConfig(baseURL, "other-app", "github", kit)},
 				{
-					Config:      apps("renamed-app", kit),
+					Config:      replaceTriggeredConfig(baseURL, "renamed-app", "github", kit),
 					ExpectError: regexp.MustCompile(`(?s)Starter kit cannot be set while the application is replaced.*This\s+plan\s+replaces`),
 				},
 				{
-					Config:           apps("renamed-app", ""),
+					Config:           replaceTriggeredConfig(baseURL, "renamed-app", "github", ""),
 					ConfigPlanChecks: expect(plancheck.ResourceActionDestroyBeforeCreate),
 					Check: func(*terraform.State) error {
 						f.mu.Lock()

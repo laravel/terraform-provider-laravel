@@ -22,6 +22,7 @@ import (
 var (
 	_ resource.Resource                = &ApplicationResource{}
 	_ resource.ResourceWithImportState = &ApplicationResource{}
+	_ resource.ResourceWithModifyPlan  = &ApplicationResource{}
 )
 
 type ApplicationResource struct {
@@ -115,8 +116,9 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"and the API token's creator must have connected that provider. Leave unset to let Laravel Cloud find the " +
 					"repository through the organization's connections and record the provider it reports. " +
 					"Changing it points the application at the repository of the same name on the other provider. " +
-					"It cannot change in the same plan as a change that replaces the application, such as a new region: " +
-					"apply it on its own first.",
+					"It cannot change in a plan that replaces the application, such as a new region, -replace or " +
+					"replace_triggered_by, and lifecycle ignore_changes does not hide it there, because Terraform creates a " +
+					"replacement from the configuration as written: apply it on its own first.",
 				Validators: []validator.String{
 					// No fixed list: Laravel Cloud adds providers, and one kept
 					// here refused them until the next release. Laravel Cloud
@@ -601,8 +603,18 @@ const replacementKey = "replacement"
 // replacement is the value of replacementKey. ReplacedBy names the attribute
 // whose change replaces the application, or is empty when something the
 // provider cannot see replaces it, such as -replace or replace_triggered_by.
+// SourceControlProviderType is the existing application's.
 type replacement struct {
-	ReplacedBy string `json:"replaced_by"`
+	ReplacedBy                string  `json:"replaced_by"`
+	SourceControlProviderType *string `json:"source_control_provider_type"`
+}
+
+// reason says what replaces the application, to open an error.
+func (r replacement) reason() string {
+	if r.ReplacedBy == "" {
+		return "This plan replaces the application"
+	}
+	return fmt.Sprintf("Changing %s replaces the application", r.ReplacedBy)
 }
 
 // privateGetter is the private state of a plan request.
@@ -610,11 +622,24 @@ type privateGetter interface {
 	GetKey(context.Context, string) ([]byte, diag.Diagnostics)
 }
 
-// markReplacement records, in the plan for an existing application, what would
-// replace it, for the second pass that plans the replacement.
+// ModifyPlan records, in the plan for an existing application, what would
+// replace it and the source control provider it has, for the second pass that
+// plans the replacement. The plan modifiers of starter_kit and
+// source_control_provider_type check the replacement there.
+func (r *ApplicationResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || resp.Private == nil {
+		return
+	}
+	resp.Diagnostics.Append(markReplacement(ctx, req.Config, req.State, resp.Private)...)
+}
+
+// markReplacement records what would replace the application in state, and
+// its source control provider.
 func markReplacement(ctx context.Context, config tfsdk.Config, state tfsdk.State, p privateSetter) diag.Diagnostics {
 	attr, diags := applicationReplacedBy(ctx, config, state)
-	b, _ := json.Marshal(replacement{ReplacedBy: attr})
+	var provider types.String
+	diags.Append(state.GetAttribute(ctx, path.Root("source_control_provider_type"), &provider)...)
+	b, _ := json.Marshal(replacement{ReplacedBy: attr, SourceControlProviderType: provider.ValueStringPointer()})
 	return append(diags, p.SetKey(ctx, replacementKey, b)...)
 }
 
@@ -660,11 +685,8 @@ func (starterKitPlanModifier) PlanModifyString(ctx context.Context, req planmodi
 		return
 	}
 	// The plan for an existing application. Its starter kit can be the state's
-	// under ignore_changes, so the plan for a replacement checks the one the
-	// create would send.
-	if resp.Private != nil {
-		resp.Diagnostics.Append(markReplacement(ctx, req.Config, req.State, resp.Private)...)
-	}
+	// under ignore_changes, so only the plan for a replacement checks the one
+	// the create would send.
 	if req.StateValue.IsNull() || req.PlanValue.IsNull() || req.PlanValue.IsUnknown() || req.PlanValue.Equal(req.StateValue) {
 		return
 	}
@@ -686,29 +708,26 @@ func refuseStarterKitOnReplacement(ctx context.Context, req planmodifier.StringR
 	if !replacing {
 		return
 	}
-	reason := "This plan replaces the application"
-	if r.ReplacedBy != "" {
-		reason = fmt.Sprintf("Changing %s replaces the application", r.ReplacedBy)
-	}
 	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot be set while the application is replaced",
 		fmt.Sprintf("%s: Terraform deletes it, with its environments, before it creates the new one, and the new one "+
 			"would be created from the starter kit. A starter kit always creates a new repository, and Laravel Cloud "+
 			"refuses one that already exists, so the create could fail and leave no application. Remove starter_kit "+
 			"from the configuration, in this change or before it, and the new application is created from the "+
 			"repository instead. To create an application from a starter kit, add a new laravel_cloud_application "+
-			"with a new repository.", reason))
+			"with a new repository.", r.reason()))
 }
 
 // providerChangeOnReplacePlanModifier refuses a new source_control_provider_type
-// in the same plan as a change that replaces the application. Terraform deletes
-// the application before it creates the replacement, and Laravel Cloud checks
-// the provider only then, so one it does not accept would leave no application.
-// On its own, the provider goes with an update, which Laravel Cloud checks
-// without deleting anything.
+// on the application that replaces an existing one. Terraform deletes the
+// application before it creates the replacement, and Laravel Cloud checks the
+// provider only then, so one it does not accept would leave no application. On
+// its own, the provider goes with an update, which Laravel Cloud checks without
+// deleting anything. Only the plan for the replacement sees the provider the
+// create would send: under ignore_changes, the first pass has the state's.
 type providerChangeOnReplacePlanModifier struct{}
 
 func (providerChangeOnReplacePlanModifier) Description(context.Context) string {
-	return "Refuses a new source control provider in the same plan as a change that replaces the application."
+	return "Refuses a new source control provider on the application that replaces an existing one."
 }
 
 func (m providerChangeOnReplacePlanModifier) MarkdownDescription(ctx context.Context) string {
@@ -716,19 +735,22 @@ func (m providerChangeOnReplacePlanModifier) MarkdownDescription(ctx context.Con
 }
 
 func (providerChangeOnReplacePlanModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.ConfigValue.IsNull() || req.ConfigValue.Equal(req.StateValue) {
+	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.Private == nil || req.ConfigValue.IsNull() {
 		return
 	}
-	attr, diags := applicationReplacedBy(ctx, req.Config, req.State)
+	r, replacing, diags := replacementOf(ctx, req.Private)
 	resp.Diagnostics.Append(diags...)
-	if attr == "" {
+	if !replacing {
+		return
+	}
+	if prior := r.SourceControlProviderType; prior != nil && req.ConfigValue.Equal(types.StringValue(*prior)) {
 		return
 	}
 	resp.Diagnostics.AddAttributeError(req.Path, "Source control provider cannot change while the application is replaced",
-		fmt.Sprintf("Changing %[1]s replaces the application: Terraform deletes it, with its environments, before it creates "+
-			"the new one, and Laravel Cloud checks source_control_provider_type only then, so a value it does not accept "+
-			"would leave no application. Apply the new source_control_provider_type on its own first, which Laravel Cloud "+
-			"checks without deleting anything, then change %[1]s.", attr))
+		fmt.Sprintf("%s: Terraform deletes it, with its environments, before it creates the new one, and Laravel Cloud "+
+			"checks source_control_provider_type only then, so a value it does not accept would leave no application. "+
+			"Apply the new source_control_provider_type on its own first, which Laravel Cloud checks without deleting "+
+			"anything, then replace the application.", r.reason()))
 }
 
 // applicationReplacedBy names the attribute whose change in this plan replaces
