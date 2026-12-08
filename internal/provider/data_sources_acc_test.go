@@ -1,13 +1,16 @@
 package provider
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
 // TestAccDataSources_listsAndFilters reads the data sources
@@ -184,6 +187,133 @@ data "laravel_cloud_database_clusters" "none" {
 			},
 		},
 	})
+}
+
+// TestAccDataSources_catalogs reads the data sources that list what Laravel
+// Cloud offers. They create nothing, so the test only checks that each answers
+// with the values the other acceptance tests rely on, and that the region
+// filter on the IP addresses works: the filtered list is exactly what the
+// unfiltered API response lists for that region, which fails if the filter is
+// ignored wherever Laravel Cloud has more than one region.
+func TestAccDataSources_catalogs(t *testing.T) {
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: `
+data "laravel_cloud_regions" "all" {}
+
+data "laravel_cloud_cache_types" "all" {}
+
+data "laravel_cloud_database_types" "all" {}
+
+data "laravel_cloud_instance_sizes" "all" {}
+
+data "laravel_cloud_ip_addresses" "all" {}
+
+data "laravel_cloud_ip_addresses" "use2" {
+  region = "us-east-2"
+}
+`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_regions.all", "regions.*",
+						map[string]string{"name": "us-east-2"}),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_regions.all", "regions.0.label"),
+
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_cache_types.all", "types.*",
+						map[string]string{"type": "laravel_valkey"}),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_cache_types.all", "types.0.sizes.0.value"),
+
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_database_types.all", "types.*",
+						map[string]string{"type": "laravel_mysql"}),
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_database_types.all", "types.*",
+						map[string]string{"type": "neon_serverless_postgres"}),
+
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_instance_sizes.all", "sizes.*",
+						map[string]string{"name": "flex-512mb", "instance_class": "general"}),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_instance_sizes.all", "sizes.0.memory_mib"),
+
+					testAccCheckListNotEmpty("data.laravel_cloud_ip_addresses.use2", "ip_addresses"),
+					testAccCheckListSubset("data.laravel_cloud_ip_addresses.use2", "data.laravel_cloud_ip_addresses.all", "ip_addresses"),
+					testAccCheckRegionIPAddresses("data.laravel_cloud_ip_addresses.use2", "us-east-2"),
+				),
+			},
+		},
+	})
+}
+
+// testAccCheckListNotEmpty checks that a data source's list has an item.
+func testAccCheckListNotEmpty(addr, list string) resource.TestCheckFunc {
+	return resource.TestCheckResourceAttrWith(addr, list+".#", func(v string) error {
+		if n, err := strconv.Atoi(v); err != nil || n == 0 {
+			return fmt.Errorf("%s: %s is empty", addr, list)
+		}
+		return nil
+	})
+}
+
+// testAccListItems reads a data source's list of strings from state.
+func testAccListItems(s *terraform.State, addr, list string) ([]string, error) {
+	rs, ok := s.RootModule().Resources[addr]
+	if !ok {
+		return nil, fmt.Errorf("%s not found in state", addr)
+	}
+	n, _ := strconv.Atoi(rs.Primary.Attributes[list+".#"])
+	out := make([]string, n)
+	for i := range out {
+		out[i] = rs.Primary.Attributes[fmt.Sprintf("%s.%d", list, i)]
+	}
+	return out, nil
+}
+
+// testAccCheckListSubset checks that every item of one data source's list of
+// strings is in another's.
+func testAccCheckListSubset(subAddr, allAddr, list string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		sub, err := testAccListItems(s, subAddr, list)
+		if err != nil {
+			return err
+		}
+		all, err := testAccListItems(s, allAddr, list)
+		if err != nil {
+			return err
+		}
+		for _, v := range sub {
+			if !slices.Contains(all, v) {
+				return fmt.Errorf("%s lists %q, which %s does not", subAddr, v, allAddr)
+			}
+		}
+		return nil
+	}
+}
+
+// testAccCheckRegionIPAddresses checks that an IP addresses data source
+// filtered to a region lists exactly what the unfiltered API response lists
+// for that region. The unfiltered response is keyed by region, so it shows
+// which addresses belong where without going through the filter.
+func testAccCheckRegionIPAddresses(addr, region string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		got, err := testAccListItems(s, addr, "ip_addresses")
+		if err != nil {
+			return err
+		}
+		var byRegion client.IPAddressesResponse
+		if err := testAccClient().Do(context.Background(), "GET", "/ip", nil, &byRegion); err != nil {
+			return err
+		}
+		r, ok := byRegion[region]
+		if !ok {
+			return fmt.Errorf("the unfiltered response lists no addresses for %s", region)
+		}
+		want := slices.Concat(r.IPv4, r.IPv6)
+		slices.Sort(want)
+		got = slices.Sorted(slices.Values(got))
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("%s lists %v, but the unfiltered response lists %v for %s", addr, got, want, region)
+		}
+		return nil
+	}
 }
 
 // testAccCheckListFiltered checks that every item of a data source's list
