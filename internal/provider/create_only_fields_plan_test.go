@@ -412,6 +412,44 @@ resource "laravel_cloud_application" "app" {
 	})
 }
 
+// TestApplicationStarterKitExistingRepositoryPlan fails the apply with Laravel
+// Cloud's error when a starter kit names a repository that exists, as one does
+// once an application has moved to it.
+func TestApplicationStarterKitExistingRepositoryPlan(t *testing.T) {
+	_, baseURL := newFakeCloud(t)
+	apps := func(firstRepository, second string) string {
+		return providerCfg(baseURL) + fmt.Sprintf(`
+resource "laravel_cloud_application" "first" {
+  name                         = "first-app"
+  repository                   = %q
+  region                       = "us-east-2"
+  source_control_provider_type = "github"
+}
+%s`, firstRepository, second)
+	}
+	second := `
+resource "laravel_cloud_application" "second" {
+  name                         = "second-app"
+  repository                   = "acme/app"
+  region                       = "us-east-2"
+  source_control_provider_type = "github"
+  starter_kit                  = "laravel-react"
+}
+`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: apps("acme/old", "")},
+			{Config: apps("acme/app", "")},
+			{
+				Config:      apps("acme/app", second),
+				ExpectError: regexp.MustCompile(`(?s)status 422.*The\s+repository\s+already\s+exists`),
+			},
+		},
+	})
+}
+
 // TestApplicationUnknownStarterKitPlan leaves the starter kit to Laravel Cloud:
 // the plan goes through, and the apply reports the API's refusal. An empty or
 // blank value is refused at plan time: Laravel Cloud trims it and would read

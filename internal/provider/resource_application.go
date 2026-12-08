@@ -118,7 +118,8 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"Changing it points the application at the repository of the same name on the other provider. " +
 					"It cannot change in a plan that replaces the application, such as a new region, -replace or " +
 					"replace_triggered_by, and lifecycle ignore_changes does not hide it there, because Terraform creates a " +
-					"replacement from the configuration as written: apply it on its own first.",
+					"replacement from the configuration as written: apply it on its own first. Terraform plans the replacement of " +
+					"a tainted application as a new application, so that check cannot see it.",
 				Validators: []validator.String{
 					// No fixed list: Laravel Cloud adds providers, and one kept
 					// here refused them until the next release. Laravel Cloud
