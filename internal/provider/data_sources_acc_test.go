@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -184,6 +185,101 @@ data "laravel_cloud_database_clusters" "none" {
 			},
 		},
 	})
+}
+
+// TestAccDataSources_catalogs reads the data sources that list what Laravel
+// Cloud offers. They create nothing, so the test only checks that each answers
+// with the values the other acceptance tests rely on, and that the region
+// filter on the IP addresses narrows the list.
+func TestAccDataSources_catalogs(t *testing.T) {
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: `
+data "laravel_cloud_regions" "all" {}
+
+data "laravel_cloud_cache_types" "all" {}
+
+data "laravel_cloud_database_types" "all" {}
+
+data "laravel_cloud_instance_sizes" "all" {}
+
+data "laravel_cloud_ip_addresses" "all" {}
+
+data "laravel_cloud_ip_addresses" "use2" {
+  region = "us-east-2"
+}
+`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_regions.all", "regions.*",
+						map[string]string{"name": "us-east-2"}),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_regions.all", "regions.0.label"),
+
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_cache_types.all", "types.*",
+						map[string]string{"type": "laravel_valkey"}),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_cache_types.all", "types.0.sizes.0.value"),
+
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_database_types.all", "types.*",
+						map[string]string{"type": "laravel_mysql"}),
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_database_types.all", "types.*",
+						map[string]string{"type": "neon_serverless_postgres"}),
+
+					resource.TestCheckTypeSetElemNestedAttrs("data.laravel_cloud_instance_sizes.all", "sizes.*",
+						map[string]string{"name": "flex-512mb", "instance_class": "general"}),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_instance_sizes.all", "sizes.0.memory_mib"),
+
+					testAccCheckListNotEmpty("data.laravel_cloud_ip_addresses.use2", "ip_addresses"),
+					testAccCheckListSubset("data.laravel_cloud_ip_addresses.use2", "data.laravel_cloud_ip_addresses.all", "ip_addresses"),
+					testAccCheckFilterNarrows("data.laravel_cloud_ip_addresses.all", "data.laravel_cloud_ip_addresses.use2", "ip_addresses"),
+				),
+			},
+		},
+	})
+}
+
+// testAccCheckListNotEmpty checks that a data source's list has an item.
+func testAccCheckListNotEmpty(addr, list string) resource.TestCheckFunc {
+	return resource.TestCheckResourceAttrWith(addr, list+".#", func(v string) error {
+		if n, err := strconv.Atoi(v); err != nil || n == 0 {
+			return fmt.Errorf("%s: %s is empty", addr, list)
+		}
+		return nil
+	})
+}
+
+// testAccCheckListSubset checks that every item of one data source's list of
+// strings is in another's.
+func testAccCheckListSubset(subAddr, allAddr, list string) resource.TestCheckFunc {
+	items := func(s *terraform.State, addr string) ([]string, error) {
+		rs, ok := s.RootModule().Resources[addr]
+		if !ok {
+			return nil, fmt.Errorf("%s not found in state", addr)
+		}
+		n, _ := strconv.Atoi(rs.Primary.Attributes[list+".#"])
+		out := make([]string, n)
+		for i := range out {
+			out[i] = rs.Primary.Attributes[fmt.Sprintf("%s.%d", list, i)]
+		}
+		return out, nil
+	}
+	return func(s *terraform.State) error {
+		sub, err := items(s, subAddr)
+		if err != nil {
+			return err
+		}
+		all, err := items(s, allAddr)
+		if err != nil {
+			return err
+		}
+		for _, v := range sub {
+			if !slices.Contains(all, v) {
+				return fmt.Errorf("%s lists %q, which %s does not", subAddr, v, allAddr)
+			}
+		}
+		return nil
+	}
 }
 
 // testAccCheckListFiltered checks that every item of a data source's list
