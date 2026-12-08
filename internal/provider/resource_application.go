@@ -138,8 +138,10 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"application, so a starter kit it does not offer fails the apply, not the plan. repository then names a new GitHub " +
 					"repository (owner/name) to create, which must not exist yet, and source_control_provider_type must be github. " +
 					"It is used only when the application is created: on an existing application, a different starter kit is refused, " +
-					"and removing it only records the change. Remove it before a change that replaces the application, such as a new " +
-					"region, or the new application would be created from the starter kit into a repository that already exists. " +
+					"and removing it only records the change. A plan that replaces the application, such as a new region, is refused " +
+					"while it is set, because the new application would be created from the starter kit into a repository that " +
+					"already exists: remove it in the same change, and the new application is created from the repository. " +
+					"That check cannot see -replace or replace_triggered_by, so remove it before using them. " +
 					"The API never reports it back, so the first plan after an import shows it being added; applying that plan only records the value.",
 				Validators: []validator.String{
 					// No fixed list: Laravel Cloud adds starter kits often, and
@@ -581,30 +583,48 @@ func rootDirectoryClearedDetail(dir string) string {
 var repositorySource = followsAttributes{"repository", "source_control_provider_type"}
 
 // starterKitPlanModifier refuses a different starter kit on an existing
-// application. It used to replace the application, which destroyed it and its
-// environments before Laravel Cloud checked the new starter kit, and a
-// starter kit needs a repository that does not exist yet, while the old
-// application's repository stays. Removing the starter kit, or setting one
-// after an import, only records the value.
+// application, and a starter kit in the same plan as a change that replaces
+// the application. A different starter kit used to replace the application,
+// which destroyed it and its environments before Laravel Cloud checked the new
+// kit. Any replacement sends the starter kit again when it creates the new
+// application, and a starter kit needs a repository that does not exist yet,
+// while the old application's repository stays, so the create fails after the
+// delete. Removing the starter kit, or setting one after an import, only
+// records the value.
 type starterKitPlanModifier struct{}
 
 func (starterKitPlanModifier) Description(context.Context) string {
-	return "Refuses a different starter kit on an existing application."
+	return "Refuses a different starter kit on an existing application, and a starter kit in a plan that replaces the application."
 }
 
 func (m starterKitPlanModifier) MarkdownDescription(ctx context.Context) string {
 	return m.Description(ctx)
 }
 
-func (starterKitPlanModifier) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
-	if req.StateValue.IsNull() || req.PlanValue.IsNull() || req.PlanValue.IsUnknown() || req.PlanValue.Equal(req.StateValue) {
+func (starterKitPlanModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() || req.PlanValue.IsNull() {
 		return
 	}
-	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot change",
-		fmt.Sprintf("This application was created from the %q starter kit, and a starter kit is used only when an application "+
-			"is created. To create an application from %q, add a new laravel_cloud_application with a new repository. "+
-			"To stop recording the starter kit here, remove starter_kit from the configuration.",
-			req.StateValue.ValueString(), req.PlanValue.ValueString()))
+	if !req.StateValue.IsNull() && !req.PlanValue.IsUnknown() && !req.PlanValue.Equal(req.StateValue) {
+		resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot change",
+			fmt.Sprintf("This application was created from the %q starter kit, and a starter kit is used only when an application "+
+				"is created. To create an application from %q, add a new laravel_cloud_application with a new repository. "+
+				"To stop recording the starter kit here, remove starter_kit from the configuration.",
+				req.StateValue.ValueString(), req.PlanValue.ValueString()))
+		return
+	}
+	attr, diags := applicationReplacedBy(ctx, req.Config, req.State)
+	resp.Diagnostics.Append(diags...)
+	if attr == "" {
+		return
+	}
+	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot be set while the application is replaced",
+		fmt.Sprintf("Changing %[1]s replaces the application: Terraform deletes it, with its environments, before it creates "+
+			"the new one, and the new one would be created from the starter kit. A starter kit always creates a new repository, "+
+			"and Laravel Cloud refuses one that already exists, so the create could fail and leave no application. "+
+			"Remove starter_kit from the configuration, in this change or before it, and the new application is created "+
+			"from the repository instead. To create an application from a starter kit, add a new laravel_cloud_application "+
+			"with a new repository.", attr))
 }
 
 // providerChangeOnReplacePlanModifier refuses a new source_control_provider_type

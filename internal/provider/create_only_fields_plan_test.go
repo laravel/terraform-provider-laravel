@@ -161,6 +161,120 @@ func TestApplicationStarterKitChangePlan(t *testing.T) {
 	})
 }
 
+// TestApplicationStarterKitReplacementPlan refuses a starter kit in the same
+// plan as a change that replaces the application. Terraform deletes the
+// application first, and the new one would be created from the starter kit
+// into the repository the old one used, which Laravel Cloud refuses, leaving
+// no application. Without the starter kit, the replacement creates the new
+// application from the repository. root_directory, which also replaces the
+// application, cannot be set with a starter kit at all.
+func TestApplicationStarterKitReplacementPlan(t *testing.T) {
+	addr := "laravel_cloud_application.app"
+	kit := `  starter_kit = "laravel-react"`
+	refused := func(attr string) *regexp.Regexp {
+		return regexp.MustCompile(`(?s)Starter kit cannot be set while the application is replaced.*Changing\s+` + attr + `\s+replaces`)
+	}
+	expect := func(action plancheck.ResourceActionType) resource.ConfigPlanChecks {
+		return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, action)}}
+	}
+	empty := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	// createdWithoutStarterKit checks that the application was created n times,
+	// the last time from the repository, in region.
+	createdWithoutStarterKit := func(f *fakeCloud, n int, region string) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.appCreates) != n || len(f.apps) != 1 {
+				return fmt.Errorf("want %d creates and 1 application, have %d creates and %d applications", n, len(f.appCreates), len(f.apps))
+			}
+			last := f.appCreates[n-1]
+			if last.StarterKit != nil || last.Repository != "acme/app" || last.Region != region {
+				return fmt.Errorf("want a create from acme/app in %s without a starter kit, got %+v", region, last)
+			}
+			return nil
+		}
+	}
+
+	t.Run("created from a starter kit", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		var appID string
+
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{
+					Config: sourceControlProviderAppConfig(baseURL, "us-east-2", "github", kit),
+					Check: func(s *terraform.State) error {
+						appID = s.RootModule().Resources[addr].Primary.ID
+						return nil
+					},
+				},
+				{
+					Config:      sourceControlProviderAppConfig(baseURL, "eu-west-1", "github", kit),
+					ExpectError: refused("region"),
+				},
+				// Nothing was deleted.
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "us-east-2", "github", kit),
+					ConfigPlanChecks: empty,
+					Check: func(s *terraform.State) error {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						if got := s.RootModule().Resources[addr].Primary.ID; got != appID || len(f.apps) != 1 || len(f.appCreates) != 1 {
+							return fmt.Errorf("want only application %s, created once; have %s, %d applications, %d creates", appID, got, len(f.apps), len(f.appCreates))
+						}
+						return nil
+					},
+				},
+				// Removing the starter kit in the same change lets the
+				// replacement go ahead.
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "eu-west-1", "github", ""),
+					ConfigPlanChecks: expect(plancheck.ResourceActionDestroyBeforeCreate),
+					Check:            createdWithoutStarterKit(f, 2, "eu-west-1"),
+				},
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "eu-west-1", "github", ""),
+					ConfigPlanChecks: empty,
+				},
+			},
+		})
+	})
+
+	// A starter kit set after the application was created, as after an
+	// import, would be sent by a replacement just the same.
+	t.Run("starter kit recorded later", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		process := `  serving_mode = "process"`
+		static := `  serving_mode = "static"`
+
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: sourceControlProviderAppConfig(baseURL, "us-east-2", "github", process)},
+				{
+					Config:      sourceControlProviderAppConfig(baseURL, "eu-west-1", "github", process+"\n"+kit),
+					ExpectError: refused("region"),
+				},
+				// On its own, a starter kit only records the value.
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "us-east-2", "github", process+"\n"+kit),
+					ConfigPlanChecks: expect(plancheck.ResourceActionUpdate),
+				},
+				{
+					Config:      sourceControlProviderAppConfig(baseURL, "us-east-2", "github", static+"\n"+kit),
+					ExpectError: refused("serving_mode"),
+				},
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "us-east-2", "github", static),
+					ConfigPlanChecks: expect(plancheck.ResourceActionDestroyBeforeCreate),
+					Check:            createdWithoutStarterKit(f, 2, "us-east-2"),
+				},
+			},
+		})
+	})
+}
+
 // TestApplicationUnknownStarterKitPlan leaves the starter kit to Laravel Cloud:
 // the plan goes through, and the apply reports the API's refusal. An empty or
 // blank value is refused at plan time: Laravel Cloud trims it and would read

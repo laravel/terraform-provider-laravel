@@ -363,6 +363,18 @@ func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	// Like the real API, a starter kit only creates a new repository. Here a
+	// repository exists once an application was created from it, which a
+	// starter kit did or a create without one needed.
+	if req.StarterKit != nil {
+		for _, earlier := range f.appCreates {
+			if strings.EqualFold(earlier.Repository, req.Repository) {
+				writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("The repository already exists. Starter kits always create a new repository."))
+				return
+			}
+		}
+	}
+
 	// The repository's provider; the fake's default is GitHub.
 	provider := "github"
 	if req.SourceControlProviderType != nil {
