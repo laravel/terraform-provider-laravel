@@ -118,7 +118,8 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"Changing it points the application at the repository of the same name on the other provider. " +
 					"It cannot change in a plan that replaces the application, such as a new region, -replace or " +
 					"replace_triggered_by, and lifecycle ignore_changes does not hide it there, because Terraform creates a " +
-					"replacement from the configuration as written: apply it on its own first. Terraform plans the replacement of " +
+					"replacement from the configuration as written: apply it on its own first, with it out of lifecycle " +
+					"ignore_changes for that apply. Terraform plans the replacement of " +
 					"a tainted application as a new application, so that check cannot see it.",
 				Validators: []validator.String{
 					// No fixed list: Laravel Cloud adds providers, and one kept
@@ -664,7 +665,8 @@ func replacementOf(ctx context.Context, p privateGetter) (replacement, bool, dia
 // and its environments before Laravel Cloud checked the new kit. A
 // replacement sends its starter kit when it creates the new application, and a
 // starter kit needs a repository that does not exist yet, while the old
-// application's repository stays, so the create fails after the delete.
+// application's repository stays, so the create fails, by default after the
+// delete.
 // Removing the starter kit, or setting one after an import, only records the
 // value.
 type starterKitPlanModifier struct{}
@@ -710,18 +712,20 @@ func refuseStarterKitOnReplacement(ctx context.Context, req planmodifier.StringR
 		return
 	}
 	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot be set while the application is replaced",
-		fmt.Sprintf("%s: Terraform deletes it, with its environments, before it creates the new one, and the new one "+
-			"would be created from the starter kit. A starter kit always creates a new repository, and Laravel Cloud "+
-			"refuses one that already exists, so the create could fail and leave no application. Remove starter_kit "+
+		fmt.Sprintf("%s, and the new one would be created from the starter kit. A starter kit always creates a new "+
+			"repository, and Laravel Cloud refuses one that already exists, so the create could fail. By default, "+
+			"Terraform deletes the application, with its environments, before it creates the new one, so no "+
+			"application would be left; with create_before_destroy, the create fails first. Remove starter_kit "+
 			"from the configuration, in this change or before it, and the new application is created from the "+
 			"repository instead. To create an application from a starter kit, add a new laravel_cloud_application "+
 			"with a new repository.", r.reason()))
 }
 
 // providerChangeOnReplacePlanModifier refuses a new source_control_provider_type
-// on the application that replaces an existing one. Terraform deletes the
-// application before it creates the replacement, and Laravel Cloud checks the
-// provider only then, so one it does not accept would leave no application. On
+// on the application that replaces an existing one. By default, Terraform
+// deletes the application before it creates the replacement, and Laravel Cloud
+// checks the provider only then, so one it does not accept would leave no
+// application. On
 // its own, the provider goes with an update, which Laravel Cloud checks without
 // deleting anything. Only the plan for the replacement sees the provider the
 // create would send: under ignore_changes, the first pass has the state's.
@@ -748,10 +752,12 @@ func (providerChangeOnReplacePlanModifier) PlanModifyString(ctx context.Context,
 		return
 	}
 	resp.Diagnostics.AddAttributeError(req.Path, "Source control provider cannot change while the application is replaced",
-		fmt.Sprintf("%s: Terraform deletes it, with its environments, before it creates the new one, and Laravel Cloud "+
-			"checks source_control_provider_type only then, so a value it does not accept would leave no application. "+
-			"Apply the new source_control_provider_type on its own first, which Laravel Cloud checks without deleting "+
-			"anything, then replace the application.", r.reason()))
+		fmt.Sprintf("%s, and Laravel Cloud checks source_control_provider_type only when it creates the new one. By "+
+			"default, Terraform deletes the application, with its environments, before it creates the new one, so a "+
+			"value Laravel Cloud does not accept would leave no application; with create_before_destroy, the create "+
+			"fails first. Apply the new source_control_provider_type on its own first, which Laravel Cloud checks "+
+			"without deleting anything, then replace the application. If source_control_provider_type is in "+
+			"lifecycle ignore_changes, remove it from there for that apply, or the apply changes nothing.", r.reason()))
 }
 
 // applicationReplacedBy names the attribute whose change in this plan replaces

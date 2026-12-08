@@ -169,8 +169,9 @@ func TestApplicationSourceControlProviderReplacementAsWrittenPlan(t *testing.T) 
 			Steps: []resource.TestStep{
 				{Config: sourceControlProviderAppConfig(baseURL, "us-east-2", "github", "")},
 				{
-					Config:      sourceControlProviderAppConfig(baseURL, "eu-west-1", "subversion", ignored),
-					ExpectError: regexp.MustCompile(`(?s)Source control provider cannot change.*Changing\s+region\s+replaces`),
+					Config: sourceControlProviderAppConfig(baseURL, "eu-west-1", "subversion", ignored),
+					// The way out has to work under ignore_changes too.
+					ExpectError: regexp.MustCompile(`(?s)Source control provider cannot change.*Changing\s+region\s+replaces.*remove\s+it\s+from\s+there\s+for\s+that\s+apply`),
 				},
 				// Nothing was deleted.
 				{
@@ -185,9 +186,16 @@ func TestApplicationSourceControlProviderReplacementAsWrittenPlan(t *testing.T) 
 						return nil
 					},
 				},
-				// The same provider under ignore_changes replaces as usual.
+				// The way out: the new provider on its own, outside
+				// ignore_changes, then the replacement with it.
 				{
-					Config:           sourceControlProviderAppConfig(baseURL, "eu-west-1", "github", ignored),
+					Config: sourceControlProviderAppConfig(baseURL, "us-east-2", "gitlab", ""),
+					ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					}},
+				},
+				{
+					Config:           sourceControlProviderAppConfig(baseURL, "eu-west-1", "gitlab", ignored),
 					ConfigPlanChecks: replaced,
 				},
 			},
