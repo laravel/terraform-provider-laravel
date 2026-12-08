@@ -43,6 +43,10 @@ type fakeCloud struct {
 	appUpdates []client.UpdateApplicationRequest
 	// appCreates records every POST /applications body.
 	appCreates []client.CreateApplicationRequest
+	// repositories holds every repository an application was created from or
+	// moved to, by fakeRepositoryKey. A repository outlives its applications,
+	// so a starter kit can never create it again.
+	repositories map[string]bool
 	// envUpdates does the same for PATCH /environments.
 	envUpdates []client.UpdateEnvironmentRequest
 	// envUpdateBodies holds the same bodies as sent, where an explicit null is
@@ -229,15 +233,16 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 	t.Helper()
 
 	f := &fakeCloud{
-		apps:     map[string]*client.ApplicationData{},
-		envs:     map[string]*client.EnvironmentData{},
-		appEnvs:  map[string][]string{},
-		objects:  map[string]map[string]map[string]any{},
-		children: map[string][]string{},
-		parents:  map[string]map[string]string{},
-		vars:     map[string]map[string]string{},
-		varOrder: map[string][]string{},
-		secrets:  newFakeSecrets(),
+		apps:         map[string]*client.ApplicationData{},
+		repositories: map[string]bool{},
+		envs:         map[string]*client.EnvironmentData{},
+		appEnvs:      map[string][]string{},
+		objects:      map[string]map[string]map[string]any{},
+		children:     map[string][]string{},
+		parents:      map[string]map[string]string{},
+		vars:         map[string]map[string]string{},
+		varOrder:     map[string][]string{},
+		secrets:      newFakeSecrets(),
 
 		busy:          map[string]int{},
 		queued:        map[string]*fakeQueuedDeployment{},
@@ -345,6 +350,21 @@ func refuseSourceControlProvider(w http.ResponseWriter, provider *string) bool {
 	return true
 }
 
+// fakeRepositoryKey identifies a repository: the same name on another source
+// control provider is another repository, and names ignore case.
+func fakeRepositoryKey(provider, fullName string) string {
+	return provider + ":" + strings.ToLower(fullName)
+}
+
+// fakeCreateProvider is the source control provider a create looks its
+// repository up on; the fake's default is GitHub.
+func fakeCreateProvider(req client.CreateApplicationRequest) string {
+	if req.SourceControlProviderType != nil {
+		return *req.SourceControlProviderType
+	}
+	return "github"
+}
+
 func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 	var req client.CreateApplicationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -363,11 +383,15 @@ func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	// The repository's provider; the fake's default is GitHub.
-	provider := "github"
-	if req.SourceControlProviderType != nil {
-		provider = *req.SourceControlProviderType
+	// Like the real API, a starter kit only creates a new repository. Here a
+	// repository exists once an application used it, which a starter kit made
+	// or a create or move without one needed.
+	provider := fakeCreateProvider(req)
+	if req.StarterKit != nil && f.repositories[fakeRepositoryKey(provider, req.Repository)] {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("The repository already exists. Starter kits always create a new repository."))
+		return
 	}
+	f.repositories[fakeRepositoryKey(provider, req.Repository)] = true
 	f.seq++
 	id := fmt.Sprintf("app-%d", f.seq)
 	app := &client.ApplicationData{
@@ -559,6 +583,7 @@ func (f *fakeCloud) updateApplication(w http.ResponseWriter, r *http.Request) {
 		if moved {
 			provider = *req.SourceControlProviderType
 		}
+		f.repositories[fakeRepositoryKey(provider, *req.Repository)] = true
 		if cur := app.Attributes.Repository; cur == nil || cur.FullName != *req.Repository {
 			moved = true
 		}
