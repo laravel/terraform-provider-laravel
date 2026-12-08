@@ -72,6 +72,54 @@ resource "laravel_cloud_database" "test" {
 }`,
 			id: "../cluster-1:app",
 		},
+		// The read after these imports uses only the resource's own ID, so a
+		// malformed parent ID would go into state unchecked, and correcting it
+		// later would replace the resource.
+		{
+			name:     "bucket key, malformed bucket",
+			resource: "laravel_cloud_storage_bucket_key.test",
+			config: `
+resource "laravel_cloud_storage_bucket_key" "test" {
+  bucket_id  = "bucket-1"
+  name       = "reader"
+  permission = "read_only"
+}`,
+			id: "bucket 1:key-1",
+		},
+		{
+			name:     "WebSocket application, malformed server",
+			resource: "laravel_cloud_websocket_application.test",
+			config: `
+resource "laravel_cloud_websocket_application" "test" {
+  server_id = "ws-1"
+  name      = "app"
+}`,
+			id: "ws 1:wsapp-1",
+		},
+		{
+			name:     "database user, malformed cluster",
+			resource: "laravel_cloud_database_user.test",
+			config: `
+resource "laravel_cloud_database_user" "test" {
+  cluster_id = "cluster-1"
+  username   = "reader"
+  type       = "read_only"
+  databases  = ["db-1"]
+}`,
+			id: "cluster#1:user-1",
+		},
+		{
+			name:     "edge network rule, malformed edge network",
+			resource: "laravel_cloud_edge_network_rule.test",
+			config: `
+resource "laravel_cloud_edge_network_rule" "test" {
+  edge_network_id = "edgenet-1"
+  ruleset         = "firewall"
+  name            = "block"
+  settings        = jsonencode({})
+}`,
+			id: "edgenet%1:firewall:rule-1",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, baseURL := newFakeCloud(t)

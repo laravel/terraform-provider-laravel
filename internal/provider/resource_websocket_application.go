@@ -300,6 +300,9 @@ func (r *WebsocketApplicationResource) ImportState(ctx context.Context, req reso
 		)
 		return
 	}
+	if !checkImportIDParts(&resp.Diagnostics, serverID, id) {
+		return
+	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("server_id"), serverID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
 }

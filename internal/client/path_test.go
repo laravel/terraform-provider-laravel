@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -40,19 +42,22 @@ func TestPathf(t *testing.T) {
 // a request to another route, or to none.
 var malformedIDs = []string{"", ".", "..", "../x", "x/y", `x\y`, "x?y", "x#y", "x%2Fy", "x y", "x\ty"}
 
-// notIDs lists the methods with a string argument that isn't an ID: Laravel
-// Cloud gets it as a query value or in the body, escaped, never as a path
-// segment.
-var notIDs = map[string]string{
-	"ListIPAddresses":     "region is a query value",
-	"ListDatabasePresets": "the database type and region are query values",
-	"SealSecretValue":     "the plaintext is sealed into a request body",
+// notIDs lists, by method, the positions of string arguments that aren't IDs
+// (counting the context as 0): Laravel Cloud gets them as query values or in
+// the body, escaped, never as path segments.
+var notIDs = map[string]map[int]string{
+	"ListIPAddresses":     {1: "region is a query value"},
+	"ListDatabasePresets": {1: "the database type is a query value", 2: "region is a query value"},
+	"SealSecretValue":     {1: "the plaintext is sealed into a request body"},
+	"Do":                  {1: "the HTTP method"},
 }
 
 // TestEveryMethodRefusesMalformedIDs calls every Client method that takes a
-// string with a malformed ID in each string argument, and checks that it
-// fails without sending anything. A new method is covered without being added
-// here, and one whose string argument isn't an ID has to say so in notIDs.
+// string with a malformed ID in one string argument at a time, the others
+// valid, and checks that it fails naming that ID without sending anything.
+// One at a time, so a check on one ID can't hide a missing check on another.
+// A new method is covered without being added here, and one whose string
+// argument isn't an ID has to say so in notIDs.
 func TestEveryMethodRefusesMalformedIDs(t *testing.T) {
 	var requests atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -78,33 +83,45 @@ func TestEveryMethodRefusesMalformedIDs(t *testing.T) {
 		if !hasString || ft.NumOut() == 0 || ft.Out(ft.NumOut()-1) != errType {
 			continue
 		}
-		if _, ok := notIDs[name]; ok {
-			continue
-		}
-		tested++
-		for _, bad := range malformedIDs {
-			args := make([]reflect.Value, ft.NumIn())
-			for j := range args {
-				switch in := ft.In(j); {
-				case in == ctxType:
-					args[j] = reflect.ValueOf(context.Background())
-				case in.Kind() == reflect.String:
-					args[j] = reflect.ValueOf(bad).Convert(in)
-				default:
-					args[j] = reflect.Zero(in)
+		for k := 0; k < ft.NumIn(); k++ {
+			if ft.In(k).Kind() != reflect.String {
+				continue
+			}
+			if _, notID := notIDs[name][k]; notID {
+				continue
+			}
+			tested++
+			for _, bad := range malformedIDs {
+				args := make([]reflect.Value, ft.NumIn())
+				for j := range args {
+					switch in := ft.In(j); {
+					case in == ctxType:
+						args[j] = reflect.ValueOf(context.Background())
+					case j == k:
+						args[j] = reflect.ValueOf(bad).Convert(in)
+					case in.Kind() == reflect.String:
+						args[j] = reflect.ValueOf("id-1").Convert(in)
+					default:
+						args[j] = reflect.Zero(in)
+					}
+				}
+				before := requests.Load()
+				out := fn.Call(args)
+				err, _ := out[len(out)-1].Interface().(error)
+				switch {
+				case err == nil:
+					t.Errorf("%s with argument %d = %q returned no error", name, k, bad)
+				case !strings.Contains(err.Error(), strconv.Quote(bad)):
+					t.Errorf("%s with argument %d = %q: the error doesn't name it: %v", name, k, bad, err)
+				}
+				if requests.Load() != before {
+					t.Errorf("%s with argument %d = %q sent a request", name, k, bad)
 				}
 			}
-			before := requests.Load()
-			out := fn.Call(args)
-			if err := out[len(out)-1]; err.IsNil() {
-				t.Errorf("%s(%q) returned no error", name, bad)
-			}
-			if requests.Load() != before {
-				t.Errorf("%s(%q) sent a request", name, bad)
-			}
 		}
 	}
-	if tested < 50 {
-		t.Fatalf("only %d methods were tested; the test is no longer finding them", tested)
+	if tested < 60 {
+		t.Fatalf("only %d ID arguments were tested; the test is no longer finding them", tested)
 	}
+	t.Logf("%d ID arguments tested", tested)
 }

@@ -325,6 +325,9 @@ func (r *EdgeNetworkRuleResource) ImportState(ctx context.Context, req resource.
 		)
 		return
 	}
+	if !checkImportIDParts(&resp.Diagnostics, parts[0], parts[1], parts[2]) {
+		return
+	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("edge_network_id"), parts[0])...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("ruleset"), strings.ReplaceAll(parts[1], "-", "_"))...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), parts[2])...)
