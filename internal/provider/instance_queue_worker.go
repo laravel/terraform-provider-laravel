@@ -3,6 +3,9 @@ package provider
 import (
 	"context"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -83,16 +86,34 @@ func queueWorkerOptions(o types.Object) map[string]any {
 
 // queueWorkerFromConfig reads the attribute from a worker's config, as
 // decodeWorkerConfig returns it. An option the config does not hold is null.
+// Options set from the Laravel Cloud dashboard come back as strings, such as
+// "120" or "1", so those are read as the number or boolean they hold.
 func queueWorkerFromConfig(cfg map[string]any) types.Object {
 	num := func(k string) types.Int64 {
-		if v, ok := cfg[k].(float64); ok {
-			return types.Int64Value(int64(v))
+		switch v := cfg[k].(type) {
+		case float64:
+			if v == math.Trunc(v) {
+				return types.Int64Value(int64(v))
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
+				return types.Int64Value(n)
+			}
 		}
 		return types.Int64Null()
 	}
 	force := types.BoolNull()
-	if v, ok := cfg["force"].(bool); ok {
+	switch v := cfg["force"].(type) {
+	case bool:
 		force = types.BoolValue(v)
+	case float64:
+		if v == 0 || v == 1 {
+			force = types.BoolValue(v == 1)
+		}
+	case string:
+		if b, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			force = types.BoolValue(b)
+		}
 	}
 	return types.ObjectValueMust(queueWorkerAttrTypes, map[string]attr.Value{
 		"tries":   num("tries"),

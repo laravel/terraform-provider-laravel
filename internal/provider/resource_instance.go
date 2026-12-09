@@ -1164,7 +1164,7 @@ func validateManagedQueueConfig(config InstanceResourceModel, diags *diag.Diagno
 	}
 	isQueue := config.Type.ValueString() == "managed_queue"
 	legacyQueue := isQueue && strings.HasPrefix(config.Size.ValueString(), "mq-")
-	if !config.Worker.IsNull() && !isQueue {
+	if isSet(config.Worker) && !isQueue {
 		diags.AddAttributeError(path.Root("worker"), "worker is only for managed queues",
 			fmt.Sprintf("Only a managed_queue instance has a worker to configure; this one is %q. Use "+
 				"laravel_cloud_background_process for the workers of other instances.", configuredInstanceType(config.Type)))

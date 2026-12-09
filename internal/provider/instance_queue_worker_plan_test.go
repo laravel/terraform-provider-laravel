@@ -47,6 +47,10 @@ resource "laravel_cloud_instance" "queue" {
     timeout = 600
     force   = true
   }`
+	const triesOnly = `
+  worker = {
+    tries = 3
+  }`
 
 	workerID := func(s *terraform.State) string {
 		return "bgp-" + s.RootModule().Resources[queue].Primary.ID
@@ -124,6 +128,25 @@ resource "laravel_cloud_instance" "queue" {
 				}),
 			},
 			{
+				// Options left out of the attribute are reset.
+				Config: config(triesOnly),
+				Check: workerConfig(map[string]any{
+					"connection": "cloud", "queue": "jobs", "sleep": float64(0), "tries": float64(3),
+				}),
+			},
+			{
+				// An option set from the dashboard comes back as a string. One
+				// the attribute leaves out is drift, and the apply resets it.
+				PreConfig: setWorkerOption("timeout", "120"),
+				Config:    config(triesOnly),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(queue, plancheck.ResourceActionUpdate),
+				}},
+				Check: workerConfig(map[string]any{
+					"connection": "cloud", "queue": "jobs", "sleep": float64(0), "tries": float64(3),
+				}),
+			},
+			{
 				// Removing the attribute resets every option.
 				Config: config(""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
@@ -141,6 +164,47 @@ resource "laravel_cloud_instance" "queue" {
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 			},
 		},
+	})
+}
+
+// TestInstanceQueueWorkerUnknownPlan sets worker on a service instance from a
+// value known only at apply: it is refused if it resolves to options, and
+// applies if it resolves to null.
+func TestInstanceQueueWorkerUnknownPlan(t *testing.T) {
+	config := func(baseURL, condition string) string {
+		return providerCfg(baseURL) + appEnvStack + fmt.Sprintf(`
+resource "laravel_cloud_instance" "service" {
+  environment_id = laravel_cloud_environment.env.id
+  name           = "web"
+  size           = "flex-512mb"
+  scaling_type   = "none"
+
+  # The environment's slug is known only once it is created.
+  worker = %s ? { tries = 3 } : null
+}
+`, condition)
+	}
+	t.Run("resolves to null", func(t *testing.T) {
+		_, baseURL := newFakeCloud(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{{
+				Config: config(baseURL, `laravel_cloud_environment.env.slug == ""`),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("laravel_cloud_instance.service", tfjsonpath.New("worker"), knownvalue.Null()),
+				},
+			}},
+		})
+	})
+	t.Run("resolves to options", func(t *testing.T) {
+		_, baseURL := newFakeCloud(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{{
+				Config:      config(baseURL, `laravel_cloud_environment.env.slug != ""`),
+				ExpectError: regexp.MustCompile(`worker is only for managed queues`),
+			}},
+		})
 	})
 }
 
