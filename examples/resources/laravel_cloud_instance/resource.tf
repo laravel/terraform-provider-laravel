@@ -47,6 +47,14 @@ resource "laravel_cloud_instance" "default_queue" {
   scaling_type = "custom"
   min_replicas = 0
   max_replicas = 5
+
+  # Options of the queue's worker: retry a failed job twice, 10 seconds
+  # apart, and stop a job that runs for more than 2 minutes.
+  worker = {
+    tries   = 3
+    backoff = 10
+    timeout = 120
+  }
 }
 
 # A queue with larger workers for heavy jobs, which the app dispatches with

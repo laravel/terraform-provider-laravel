@@ -54,6 +54,7 @@ type InstanceResourceModel struct {
 	Paused                           types.Bool   `tfsdk:"paused"`
 	IsDefault                        types.Bool   `tfsdk:"is_default"`
 	Probes                           types.Object `tfsdk:"probes"`
+	Worker                           types.Object `tfsdk:"worker"`
 	QueueStatus                      types.String `tfsdk:"queue_status"`
 	Fifo                             types.Bool   `tfsdk:"fifo"`
 	QueueType                        types.String `tfsdk:"queue_type"`
@@ -266,6 +267,7 @@ func (r *InstanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					"be set false: the default moves when another queue is made the default.",
 			},
 			"probes": instanceProbesSchema(),
+			"worker": instanceQueueWorkerSchema(),
 			"queue_status": schema.StringAttribute{
 				Computed:    true,
 				Description: "Raw queue status JSON (managed_queue).",
@@ -386,10 +388,12 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	// A managed queue runs exactly one worker with one process on the cloud
 	// connection, as the CLI creates it. Without it the API answers 422.
 	if plan.Type.ValueString() == "managed_queue" {
+		cfg := queueWorkerOptions(plan.Worker)
+		cfg["connection"], cfg["queue"] = "cloud", plan.Name.ValueString()
 		createReq.BackgroundProcesses = []client.CreateBackgroundProcessRequest{{
 			Type:      "worker",
 			Processes: 1,
-			Config:    map[string]any{"connection": "cloud", "queue": plan.Name.ValueString()},
+			Config:    cfg,
 		}}
 	}
 
@@ -629,6 +633,16 @@ func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, r
 	}
 
 	mapInstanceToState(inst, &state)
+	// Like probes, the worker's options are managed only once configured, so
+	// options set elsewhere are not adopted.
+	if state.Type.ValueString() == "managed_queue" && !state.Worker.IsNull() {
+		_, cfg, err := r.queueWorker(ctx, state.ID.ValueString())
+		if err != nil {
+			resp.Diagnostics.AddError("Error reading the managed queue's worker", err.Error())
+			return
+		}
+		state.Worker = queueWorkerFromConfig(cfg)
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -670,6 +684,13 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 			resp.Diagnostics.AddAttributeError(path.Root(m.attr), m.attr+" was not applied", m.detail())
 		}
 		return
+	}
+
+	if plan.Type.ValueString() == "managed_queue" && !plan.Worker.Equal(state.Worker) {
+		if err := r.updateQueueWorker(ctx, state.ID.ValueString(), plan.Worker); err != nil {
+			resp.Diagnostics.AddAttributeError(path.Root("worker"), "Error updating the managed queue's worker", err.Error())
+			return
+		}
 	}
 
 	// Making a queue the default is its own call, and the API refuses it for
@@ -1143,6 +1164,11 @@ func validateManagedQueueConfig(config InstanceResourceModel, diags *diag.Diagno
 	}
 	isQueue := config.Type.ValueString() == "managed_queue"
 	legacyQueue := isQueue && strings.HasPrefix(config.Size.ValueString(), "mq-")
+	if !config.Worker.IsNull() && !isQueue {
+		diags.AddAttributeError(path.Root("worker"), "worker is only for managed queues",
+			fmt.Sprintf("Only a managed_queue instance has a worker to configure; this one is %q. Use "+
+				"laravel_cloud_background_process for the workers of other instances.", configuredInstanceType(config.Type)))
+	}
 	if isSet(config.Fifo) && config.Fifo.ValueBool() {
 		if !isQueue {
 			diags.AddAttributeError(path.Root("fifo"), "fifo is only for managed queues",

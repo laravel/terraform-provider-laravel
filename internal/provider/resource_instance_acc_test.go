@@ -61,6 +61,78 @@ func TestAccInstance_managedQueue(t *testing.T) {
 	})
 }
 
+// A managed queue's worker options must reach the worker Laravel Cloud runs
+// for it, change in place, and reset when the attribute is removed.
+func TestAccInstance_managedQueueWorker(t *testing.T) {
+	name := testAccName()
+	const addr = "laravel_cloud_instance.queue"
+	workerConfig := func(want map[string]any) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			id := s.RootModule().Resources[addr].Primary.ID
+			processes, err := testAccClient().ListBackgroundProcesses(context.Background(), id)
+			if err != nil {
+				return err
+			}
+			for _, p := range processes {
+				if p.Attributes.ProcessType != "worker" {
+					continue
+				}
+				cfg, err := decodeWorkerConfig(p.Attributes.Config)
+				if err != nil {
+					return err
+				}
+				for k, v := range want {
+					if cfg[k] != v {
+						return fmt.Errorf("worker %s = %v, want %v (config %v)", k, cfg[k], v, cfg)
+					}
+				}
+				return nil
+			}
+			return fmt.Errorf("queue %s has no worker", id)
+		}
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccManagedQueueConfig(name, 2, `worker = { tries = 3, backoff = 3, timeout = 900 }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "worker.tries", "3"),
+					resource.TestCheckNoResourceAttr(addr, "worker.force"),
+					workerConfig(map[string]any{
+						"connection": "cloud", "queue": name,
+						"tries": float64(3), "backoff": float64(3), "timeout": float64(900),
+					}),
+				),
+			},
+			{
+				Config: testAccManagedQueueConfig(name, 2, `worker = { tries = 3, backoff = 3, timeout = 600, force = true }`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: workerConfig(map[string]any{
+					"connection": "cloud", "queue": name,
+					"tries": float64(3), "backoff": float64(3), "timeout": float64(600), "force": true,
+				}),
+			},
+			{
+				Config: testAccManagedQueueConfig(name, 2, ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckNoResourceAttr(addr, "worker.tries"),
+					workerConfig(map[string]any{
+						"connection": "cloud", "queue": name,
+						"tries": nil, "backoff": nil, "timeout": nil, "force": nil,
+					}),
+				),
+			},
+		},
+	})
+}
+
 // Renaming a managed queue must replace it. The API renames the
 // instance in place but keeps its SQS queue and worker on the old name, so
 // the provider used to leave the app and worker pointed at the wrong queue.
