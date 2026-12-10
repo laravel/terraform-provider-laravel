@@ -9,6 +9,13 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.13.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.12.1...v1.13.0) (2026-12-10)
+
+
+### Features
+
+* set the options of a managed queue's worker ([#90](https://github.com/laravel/terraform-provider-laravel/issues/90)) ([1b308af](https://github.com/laravel/terraform-provider-laravel/commit/1b308af80aa1e6862840dc3d620d908b4d133495))
+
 ## [1.12.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.12.0...v1.12.1) (2026-12-08)
 
 
