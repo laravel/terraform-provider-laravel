@@ -64,6 +64,14 @@ resource "laravel_cloud_instance" "default_queue" {
   scaling_type = "custom"
   min_replicas = 0
   max_replicas = 5
+
+  # Options of the queue's worker: retry a failed job twice, 10 seconds
+  # apart, and stop a job that runs for more than 2 minutes.
+  worker = {
+    tries   = 3
+    backoff = 10
+    timeout = 120
+  }
 }
 
 # A queue with larger workers for heavy jobs, which the app dispatches with
@@ -127,6 +135,7 @@ resource "laravel_cloud_instance" "orders_queue" {
 - `uses_octane` (Boolean) Whether the app is served by Laravel Octane. Only for app instances, which Laravel Cloud creates with the environment: set type = "app" to manage it. The same setting as the environment's uses_octane: set it in one place.
 - `uses_scheduler` (Boolean) Whether the instance runs the Laravel scheduler. Leave unset to keep the current setting: a new instance starts without it, and an adopted app instance keeps what it has.
 - `visibility_timeout` (Number) Queue visibility timeout in seconds (managed_queue). On current-generation (mq.*) sizes, a custom value needs the advanced managed queues entitlement: without it, Laravel Cloud manages the value and rejects any other than its own (180), so setting one fails the apply. Leave it unset to let the platform choose. Removing it from an existing queue keeps the current value (a size change can still reset it), so set 180 to go back to the platform's own.
+- `worker` (Attributes) Options of the managed queue's worker, the process Laravel Cloud runs for the queue, such as queue:work for Laravel. Only for managed_queue instances. Which options take effect depends on the framework's queue worker: Laravel's uses all four. An option left out uses the worker's default. When unset, Terraform leaves the worker's options alone; removing the attribute once set resets every option to its default. Changes take effect when the environment is next deployed. (see [below for nested schema](#nestedatt--worker))
 
 ### Read-Only
 
@@ -183,6 +192,18 @@ Optional:
 - `port` (Number) Port to request (1-65535).
 - `timeout` (Number) Seconds a check may take (1-120).
 - `tries` (Number) Failed checks before the check fails (1-1000).
+
+
+
+<a id="nestedatt--worker"></a>
+### Nested Schema for `worker`
+
+Optional:
+
+- `backoff` (Number) Seconds to wait before retrying a job that failed (0-2592000).
+- `force` (Boolean) Whether the worker keeps processing jobs while the application is in maintenance mode.
+- `timeout` (Number) Seconds a job may run before the worker stops it (0-2592000).
+- `tries` (Number) How many times a job is attempted before it fails (1-2592000).
 
 ## Import
 

@@ -293,8 +293,7 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 				// is_default, which a new managed queue reports as false.
 				a := cloneMap(body)
 				// The worker is a background process of its own, not an
-				// attribute of the instance.
-				delete(a, "background_processes")
+				// attribute of the instance: afterManagedQueueCreate moves it.
 				// The API stores a FIFO queue's name with a ".fifo" suffix and
 				// reports the queue's type; fifo itself is not an attribute.
 				delete(a, "fifo")
@@ -462,7 +461,7 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 		{
 			typeName: "background_process", idPrefix: "bgp", parentWildcard: "iid",
 			collectionPattern: "/instances/{iid}/background-processes", itemPattern: "/background-processes/{id}",
-			patch: true, del: true,
+			patch: true, del: true, list: true,
 			relationshipName: "instance", relationshipType: "instances",
 			// The API generates a worker's command from its config and ignores
 			// any command sent, stores no config for a custom process (an empty
@@ -478,9 +477,35 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 				}
 				return a
 			},
+			// A managed queue's worker, the only one on the cloud connection in
+			// these tests, must be sent back its connection and queue unchanged,
+			// and the API keeps its sleep at 0.
+			validatePatch: func(attrs, patch map[string]any) string {
+				if !isManagedQueueWorker(attrs) {
+					return ""
+				}
+				sent, ok := patch["config"].(map[string]any)
+				if !ok {
+					return ""
+				}
+				stored, _ := attrs["config"].(map[string]any)
+				for _, k := range []string{"connection", "queue"} {
+					if sent[k] == nil {
+						return fmt.Sprintf("The %s field is required for queue clusters.", k)
+					}
+					if sent[k] != stored[k] {
+						return fmt.Sprintf("Managed queues do not support changing the %s option.", k)
+					}
+				}
+				return ""
+			},
 			patchFn: func(attrs, patch map[string]any) {
+				managed := isManagedQueueWorker(attrs)
 				for k, v := range patch {
 					attrs[k] = v
+				}
+				if cfg, ok := attrs["config"].(map[string]any); ok && managed {
+					cfg["sleep"] = float64(0)
 				}
 				_, typeSent := patch["type"]
 				_, configSent := patch["config"]
@@ -983,12 +1008,19 @@ func baseDatabaseType(t string) string {
 const managedQueueCreatingRefusals = 2
 
 // afterManagedQueueCreate models what the API does when it creates a managed
-// queue: its SQS queue is creating for a while, and an environment's first
-// queue becomes its default.
+// queue: it creates the queue's worker, its SQS queue is creating for a
+// while, and an environment's first queue becomes its default.
 func afterManagedQueueCreate(f *fakeCloud, id string) {
 	attrs := f.objects["instance"][id]
+	procs, _ := attrs["background_processes"].([]any)
+	delete(attrs, "background_processes")
 	if attrs["type"] != "managed_queue" {
 		return
+	}
+	if len(procs) == 1 {
+		p, _ := procs[0].(map[string]any)
+		cfg, _ := p["config"].(map[string]any)
+		f.newQueueWorker(id, cfg)
 	}
 	dropQueueTimeoutsIfNotEntitled(f, id)
 	f.busy[id] = managedQueueCreatingRefusals
@@ -1097,6 +1129,33 @@ func (f *fakeCloud) newAppInstance(envID string) {
 		f.parents["instance"] = map[string]string{}
 	}
 	f.parents["instance"][id] = envID
+}
+
+// newQueueWorker stores the worker the API creates with a managed queue, with
+// the sleep the platform fixes at 0. The caller holds f.mu.
+func (f *fakeCloud) newQueueWorker(instanceID string, cfg map[string]any) {
+	// Not from f.seq, which tests count on for other IDs.
+	id := "bgp-" + instanceID
+	cfg = cloneMap(cfg)
+	cfg["sleep"] = float64(0)
+	if f.objects["background_process"] == nil {
+		f.objects["background_process"] = map[string]map[string]any{}
+	}
+	f.objects["background_process"][id] = map[string]any{
+		"type": "worker", "processes": float64(1), "config": cfg,
+		"command": fakeWorkerCommand(cfg), "strategy_type": "none",
+	}
+	key := "background_process:" + instanceID
+	f.children[key] = append(f.children[key], id)
+	if f.parents["background_process"] == nil {
+		f.parents["background_process"] = map[string]string{}
+	}
+	f.parents["background_process"][id] = instanceID
+}
+
+func isManagedQueueWorker(attrs map[string]any) bool {
+	cfg, _ := attrs["config"].(map[string]any)
+	return attrs["type"] == "worker" && cfg["connection"] == "cloud"
 }
 
 // syncAppInstanceSettings does what the API does with the settings only app

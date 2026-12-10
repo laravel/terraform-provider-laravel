@@ -376,14 +376,26 @@ func workerConfigState(raw json.RawMessage, prior types.String) types.String {
 }
 
 // decodeWorkerConfig decodes a stored config, without its null keys. The API
-// returns an empty config as [] rather than {}.
+// returns an empty config as [] rather than {}, and can return a config as a
+// list holding its one object.
 func decodeWorkerConfig(raw json.RawMessage) (map[string]any, error) {
 	cfg := map[string]any{}
 	s := strings.TrimSpace(string(raw))
 	if s == "" || s == "null" || s == "[]" {
 		return cfg, nil
 	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	if strings.HasPrefix(s, "[") {
+		var list []map[string]any
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, err
+		}
+		if len(list) != 1 {
+			return nil, fmt.Errorf("expected a config with one object, got %d", len(list))
+		}
+		if list[0] != nil {
+			cfg = list[0]
+		}
+	} else if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, err
 	}
 	for k, v := range cfg {
