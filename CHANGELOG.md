@@ -9,6 +9,13 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.13.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.13.0...v1.13.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* build the provider with Go 1.26.12 and golang.org/x/net 0.64.0 ([#93](https://github.com/laravel/terraform-provider-laravel/issues/93)) ([b1c7e9a](https://github.com/laravel/terraform-provider-laravel/commit/b1c7e9a253bbcf6a3e5569b3c2bbec64ee19ab65))
+
 ## [1.13.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.12.1...v1.13.0) (2026-12-10)
 
 
