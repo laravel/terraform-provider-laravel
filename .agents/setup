@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Keep these in step with .github/workflows/ci.yml.
-GO_VERSION=1.26.11          # go.mod requires go 1.26.0
+GO_VERSION=1.26.12          # go.mod requires go 1.26.0
 TERRAFORM_VERSION=1.17.2    # plan tests need a terraform binary
 GOLANGCI_LINT_VERSION=2.11.3
 

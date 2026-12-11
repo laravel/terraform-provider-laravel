@@ -80,7 +80,7 @@ func (r *BackgroundProcessResource) Schema(_ context.Context, _ resource.SchemaR
 				Optional: true,
 				Computed: true,
 				Description: "Command to run. Required when type is custom (3-500 chars). For a worker, Laravel Cloud " +
-					"generates the queue:work command from config, so leave it unset.",
+					"generates the worker's command, such as queue:work for Laravel, from config, so leave it unset.",
 				PlanModifiers: []planmodifier.String{
 					workerCommandModifier{},
 				},
@@ -88,7 +88,9 @@ func (r *BackgroundProcessResource) Schema(_ context.Context, _ resource.SchemaR
 			"config": schema.StringAttribute{
 				Optional: true,
 				Description: "JSON-encoded worker configuration, such as jsonencode({ queue = \"default\", tries = 3 }). " +
-					"Keys: " + strings.Join(workerConfigKeys, ", ") + ". Only applies to workers.",
+					"Keys: " + strings.Join(workerConfigKeys, ", ") + ". Only applies to workers. Which keys a worker uses " +
+					"depends on the framework: Laravel uses all of them, and Laravel Go, Laravel Rust and Symfony use " +
+					"connection, queue and sleep. Laravel Cloud rejects a new value for a key the framework's worker does not use.",
 			},
 			"strategy_type": schema.StringAttribute{
 				Computed:    true,
@@ -148,7 +150,7 @@ func (r *BackgroundProcessResource) ValidateConfig(ctx context.Context, req reso
 	case "worker":
 		if !config.Command.IsNull() {
 			resp.Diagnostics.AddAttributeError(path.Root("command"), "command cannot be set for a worker",
-				"Laravel Cloud generates a worker's queue:work command from its config and ignores any command sent. "+
+				"Laravel Cloud generates a worker's command, such as queue:work for Laravel, from its config and ignores any command sent. "+
 					"Remove command and set the worker's options in config instead.")
 		}
 	case "custom":
