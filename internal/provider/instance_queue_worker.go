@@ -36,7 +36,7 @@ func instanceQueueWorkerSchema() schema.SingleNestedAttribute {
 		Optional: true,
 		Description: "Options of the managed queue's worker, the process Laravel Cloud runs for the queue, such as " +
 			"queue:work for Laravel. Only for managed_queue instances. Which options a worker uses depends on the " +
-			"framework: Laravel uses all four, Rails uses tries and backoff, and Laravel Go, Laravel Rust and Symfony use " +
+			"framework: Laravel uses all four, Rails uses tries and backoff, Python uses timeout, and Laravel Go, Laravel Rust and Symfony use " +
 			"none, because their applications configure retries and timeouts. Laravel Cloud rejects a new value for an option the " +
 			"framework's worker does not use. An option left out uses the worker's default. When unset, Terraform " +
 			"leaves the worker's options alone; removing the attribute once set resets every option to its default. " +

@@ -79,7 +79,7 @@ resource "laravel_cloud_background_process" "pulse" {
 ### Optional
 
 - `command` (String) Command to run. Required when type is custom (3-500 chars). For a worker, Laravel Cloud generates the worker's command, such as queue:work for Laravel, from config, so leave it unset.
-- `config` (String) JSON-encoded worker configuration, such as jsonencode({ queue = "default", tries = 3 }). Keys: backoff, connection, force, queue, rest, sleep, timeout, tries. Only applies to workers. Which keys a worker uses depends on the framework: Laravel uses all of them, and Laravel Go, Laravel Rust and Symfony use connection, queue and sleep. Laravel Cloud rejects a new value for a key the framework's worker does not use.
+- `config` (String) JSON-encoded worker configuration, such as jsonencode({ queue = "default", tries = 3 }). Keys: backoff, connection, force, queue, rest, sleep, timeout, tries. Only applies to workers. Which keys a worker uses depends on the framework: Laravel uses all of them, Rails uses queue, tries and backoff, Python uses queue, sleep and timeout, and Laravel Go, Laravel Rust and Symfony use connection, queue and sleep. Laravel Cloud rejects a new value for a key the framework's worker does not use.
 
 ### Read-Only
 
