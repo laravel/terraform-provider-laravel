@@ -18,6 +18,6 @@ free.
 ## Registry snippets
 
 `resources/` and `data-sources/` hold the one-resource snippets embedded into
-the [registry documentation](https://registry.terraform.io/providers/laravel/laravel/latest/docs)
+the [registry documentation](https://search.opentofu.org/provider/laravel/laravel/latest/docs)
 by `tfplugindocs`. They are intentionally minimal. Edit them and run
 `make generate` to refresh `docs/`.

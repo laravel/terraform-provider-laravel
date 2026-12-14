@@ -4,10 +4,11 @@ Manage [Laravel Cloud](https://cloud.laravel.com) infrastructure as code.
 
 > [!IMPORTANT]
 > The Terraform Registry hasn't picked up our releases since 1.12.0, and we've
-> asked HashiCorp to fix it. Until then, 1.12.1 and later are on the
-> [OpenTofu Registry](https://search.opentofu.org/provider/laravel/laravel).
-> It works with Terraform too and checks the same signing key. See
-> [Installing from the OpenTofu Registry](#installing-from-the-opentofu-registry).
+> asked HashiCorp to fix it. Until then, install the provider from the
+> [OpenTofu Registry](https://search.opentofu.org/provider/laravel/laravel),
+> which has every release. It works with Terraform too and checks the same
+> signing key. If your configuration uses `laravel/laravel`, see
+> [Moving from the Terraform Registry](#moving-from-the-terraform-registry).
 
 > [!WARNING]
 > This provider is in beta and may change between releases.
@@ -25,7 +26,7 @@ Add the provider to your Terraform configuration and run `terraform init`:
 terraform {
   required_providers {
     laravel = {
-      source  = "laravel/laravel"
+      source  = "registry.opentofu.org/laravel/laravel"
       version = "~> 1.0"
     }
   }
@@ -36,6 +37,9 @@ provider "laravel" {
 }
 ```
 
+The full source address makes Terraform install the provider from the OpenTofu
+Registry. OpenTofu installs it from there with or without the host.
+
 Then run:
 
 ```sh
@@ -44,26 +48,16 @@ terraform init
 terraform plan
 ```
 
-### Installing from the OpenTofu Registry
+### Moving from the Terraform Registry
 
-Terraform installs the provider from the OpenTofu Registry when the source is
-its full address:
+A configuration with `source = "laravel/laravel"` installs the provider from the
+Terraform Registry, which stops at 1.12.0. To move it to the OpenTofu Registry:
 
-```hcl
-terraform {
-  required_providers {
-    laravel = {
-      source  = "registry.opentofu.org/laravel/laravel"
-      version = "~> 1.13"
-    }
-  }
-}
-```
-
-If you already manage resources with this provider, move them to the new
-address:
-
-1. Change the source as above.
+1. Change the source to `registry.opentofu.org/laravel/laravel` in your root
+   module and in every module that declares the provider in its
+   `required_providers`. Terraform treats the two addresses as different
+   providers, so a module that keeps the old one gets an unconfigured provider
+   of its own.
 2. Run `terraform init`.
 3. Move the resources in your state to the new address:
 
@@ -80,7 +74,7 @@ Until you run step 3, your state still points at the old address, so
 `terraform init` keeps downloading the provider from the Terraform Registry as
 well.
 
-OpenTofu users don't need to change anything: OpenTofu already installs
+OpenTofu users don't need to move anything: OpenTofu already installs
 `laravel/laravel` from its own registry.
 
 ## Authentication
