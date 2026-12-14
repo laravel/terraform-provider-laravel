@@ -24,7 +24,7 @@ func main() {
 	flag.Parse()
 
 	opts := providerserver.ServeOpts{
-		Address: "registry.terraform.io/laravel/laravel",
+		Address: "registry.opentofu.org/laravel/laravel",
 		Debug:   debug,
 	}
 

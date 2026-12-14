@@ -15,14 +15,15 @@ terraform apply
 ## Run against a local build
 
 When developing the provider, use a `dev_overrides` block so Terraform resolves
-`laravel/laravel` to your local binary instead of the registry. Add this to
+`registry.opentofu.org/laravel/laravel` to your local binary instead of the
+registry. Add this to
 `~/.terraformrc` (or `%APPDATA%\terraform.rc` on Windows), pointing at your
 checkout:
 
 ```hcl
 provider_installation {
   dev_overrides {
-    "laravel/laravel" = "/path/to/your/checkout"
+    "registry.opentofu.org/laravel/laravel" = "/path/to/your/checkout"
   }
   direct {}
 }

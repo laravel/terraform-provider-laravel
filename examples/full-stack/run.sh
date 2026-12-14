@@ -33,7 +33,7 @@ trap 'rm -f "$TFRC"' EXIT
 cat >"$TFRC" <<EOF
 provider_installation {
   dev_overrides {
-    "laravel/laravel" = "$ROOT"
+    "registry.opentofu.org/laravel/laravel" = "$ROOT"
   }
   direct {}
 }

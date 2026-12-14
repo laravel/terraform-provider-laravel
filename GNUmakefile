@@ -1,4 +1,4 @@
-HOSTNAME=registry.terraform.io
+HOSTNAME=registry.opentofu.org
 NAMESPACE=laravel
 NAME=laravel
 BINARY=terraform-provider-${NAME}
