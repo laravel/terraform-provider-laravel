@@ -90,7 +90,9 @@ func (r *BackgroundProcessResource) Schema(_ context.Context, _ resource.SchemaR
 				Description: "JSON-encoded worker configuration, such as jsonencode({ queue = \"default\", tries = 3 }). " +
 					"Keys: " + strings.Join(workerConfigKeys, ", ") + ". Only applies to workers. Which keys a worker uses " +
 					"depends on the framework: Laravel uses all of them, and Laravel Go, Laravel Rust and Symfony use " +
-					"connection, queue and sleep. Laravel Cloud rejects a new value for a key the framework's worker does not use.",
+					"connection, queue and sleep. Laravel Cloud rejects a new value for tries, backoff, timeout, rest or sleep, " +
+					"or force = true, when the framework's worker does not use that key. It always accepts connection, queue " +
+					"and force = false.",
 			},
 			"strategy_type": schema.StringAttribute{
 				Computed:    true,
