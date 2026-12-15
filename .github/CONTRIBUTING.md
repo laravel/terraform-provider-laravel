@@ -19,7 +19,7 @@ to `~/.terraformrc` pointing at your checkout:
 ```hcl
 provider_installation {
   dev_overrides {
-    "laravel/laravel" = "/path/to/your/checkout"
+    "registry.opentofu.org/laravel/laravel" = "/path/to/your/checkout"
   }
   direct {}
 }
@@ -111,4 +111,4 @@ CI fails if the committed docs differ from what the generator produces.
   line. Don't edit `CHANGELOG.md`; release-please writes it (see
   [RELEASE.md](../RELEASE.md)).
 - Adding or changing a resource attribute means updating its schema
-  `Description`, because that text is what the Terraform Registry shows.
+  `Description`, because that text is what the registry documentation shows.

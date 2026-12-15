@@ -1,7 +1,7 @@
 terraform {
   required_providers {
     laravel = {
-      source  = "laravel/laravel"
+      source  = "registry.opentofu.org/laravel/laravel"
       version = "~> 1.0"
     }
   }

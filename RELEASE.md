@@ -2,8 +2,8 @@
 
 ## Prerequisites
 
-1. A GPG key for signing releases, registered on the Terraform Registry under
-   the `laravel` namespace
+1. A GPG key for signing releases, registered on the Terraform Registry and on
+   the OpenTofu Registry under the `laravel` namespace
 2. Repository secrets configured (and the release token, see
    [Release token](#release-token)):
    - `GPG_PRIVATE_KEY`: the ASCII-armored GPG private key
@@ -33,10 +33,12 @@ tracks new GitHub releases on its own.
    releases with valid semver tags are imported; later ones are picked up
    automatically.
 
-The provider's source address is `laravel/laravel`. The namespace is the
-GitHub org, and the provider name is the repository suffix. This is what
-`main.go` serves as `registry.terraform.io/laravel/laravel` and what
-`docs/index.md` tells users to put in `required_providers`.
+The provider is `laravel/laravel` on both registries. The namespace is the
+GitHub org, and the provider name is the repository suffix. While the
+Terraform Registry stays at 1.12.0, `main.go` serves
+`registry.opentofu.org/laravel/laravel`, and `docs/index.md`, the README and
+the examples tell users to put that full address in `required_providers`, so
+Terraform installs from the OpenTofu Registry.
 
 ## Creating a release
 
@@ -104,10 +106,21 @@ from the commit log. Add the matching `CHANGELOG.md` entry and bump
 `.release-please-manifest.json` in a follow-up PR, or release-please will
 propose the same version again.
 
+## OpenTofu Registry
+
+The OpenTofu Registry reads the GitHub releases on its own and lists every
+release. It serves them with the same public key, registered through the
+[opentofu/registry](https://github.com/opentofu/registry) key submission form,
+so Terraform checks their signatures as it does with the Terraform Registry.
+Nothing needs doing per release. Check that it lists a new version at
+<https://search.opentofu.org/provider/laravel/laravel>.
+
 ## Terraform Registry
 
 Once the GitHub release is published, the Terraform Registry picks up the new
-version automatically (after the provider has been registered once).
+version automatically (after the provider has been registered once). It has
+not picked up a release since 1.12.0, which is why users install from the
+OpenTofu Registry until it does.
 
 ### Registry requirements
 
