@@ -184,9 +184,12 @@ type EnvironmentAttributes struct {
 	CreatedAt             *string            `json:"created_at"`
 	// Serving is how the environment is served. Absent unless the
 	// organization can serve static sites.
-	Serving                   *EnvironmentServing `json:"serving"`
-	StartCommand              *string             `json:"start_command"`
-	HibernationWakeUpInterval *int64              `json:"hibernation_wake_up_interval"`
+	Serving      *EnvironmentServing `json:"serving"`
+	StartCommand *string             `json:"start_command"`
+	// BuildAddons is the slugs of the installed build add-ons. Nil when not
+	// reported, which keeps that apart from an environment without any.
+	BuildAddons               *[]string `json:"build_addons,omitempty"`
+	HibernationWakeUpInterval *int64    `json:"hibernation_wake_up_interval"`
 	// Resend is null when Resend is not attached.
 	Resend *EnvironmentResend `json:"resend"`
 	// InternalNetworking says whether other environments on the same
@@ -360,6 +363,10 @@ type UpdateEnvironmentRequest struct {
 	// change after creation, so it is always the environment's current one.
 	Serving      *ServingRequest `json:"serving,omitempty"`
 	StartCommand *NullableString `json:"start_command,omitempty"`
+	// BuildAddons replaces every add-on; an empty list removes them all. A
+	// pointer so that empty list is sent rather than omitted. Only environment
+	// update takes it.
+	BuildAddons *[]string `json:"build_addons,omitempty"`
 	// HibernationWakeUpInterval null turns the periodic wake-up off.
 	HibernationWakeUpInterval *NullableInt `json:"hibernation_wake_up_interval,omitempty"`
 	// NightwatchToken null disconnects Nightwatch.
