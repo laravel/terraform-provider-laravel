@@ -850,10 +850,13 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// live, billing environment that Terraform has no record of and cannot
 	// destroy. The vanity hostname is the only thing lost, and the next apply
 	// retries it, so this is a warning -- matching how the settings PATCH below
-	// already handles the same situation.
+	// already handles the same situation. As with the settings, a stopped
+	// environment is then left stopped rather than deployed without it.
+	vanityUnsent := false
 	if !configuredVanity.IsNull() && !configuredVanity.IsUnknown() {
 		updated, err := applyVanityDomain(ctx, r.client, env.ID, configuredVanity)
 		if err != nil {
+			vanityUnsent = true
 			resp.Diagnostics.AddWarning(
 				"Could not set the vanity domain after creating the environment",
 				"The environment was created, but setting its vanity domain failed: "+err.Error()+
@@ -865,8 +868,9 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		plan.VanityDomain = configuredVanity
 	}
 
-	// Whether the follow-up update failed with the AWS role in it.
-	roleUnsent := false
+	// Whether the follow-up update failed, so none of the settings in it,
+	// the AWS role included, reached the environment.
+	settingsUnsent := false
 	patchReq := buildEnvironmentUpdateFromDiff(origPlan, env, adopted)
 	if wo, d := nightwatchTokenWO(ctx, req.Config); d.HasError() {
 		resp.Diagnostics.Append(d...)
@@ -908,6 +912,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 			}
 		}
 		if err != nil {
+			settingsUnsent = true
 			// PATCH failed (e.g. dev server returns HTML). Keep the plan
 			// values in state so Terraform doesn't error. The next Read
 			// will detect drift if the remote values are different.
@@ -926,7 +931,6 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 				resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentWriteOnlyKey, []byte("true"))...)
 			}
 			if patchReq.AwsRoleArn != nil {
-				roleUnsent = true
 				resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, []byte("true"))...)
 			}
 		}
@@ -954,14 +958,12 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// whether the environment really is running, so the next plan offers the
 	// change again, and Update retries it or fails with the API's reason.
 	var runningDiags diag.Diagnostics
-	if roleUnsent && isSet(plan.Running) && plan.Running.ValueBool() && !environmentRunning(plan.Status.ValueString()) {
-		// Starting deploys the environment, and a deployment keeps the role
-		// it starts with, so this one would run without the configured role
-		// until the next deployment. The next apply sets the role first.
+	if (settingsUnsent || vanityUnsent) && isSet(plan.Running) && plan.Running.ValueBool() && !environmentRunning(plan.Status.ValueString()) {
+		// Starting deploys the environment, so it would run without what could
+		// not be set, until a later deployment: a deployment keeps the AWS role
+		// it starts with, for one. The next apply sets what is missing first.
 		resp.Diagnostics.AddAttributeWarning(path.Root("running"), "Environment not started",
-			"The environment was not started, because its AWS role could not be set and a deployment keeps the role "+
-				"it starts with. The configured value is kept in state, so the next plan shows the change again, and "+
-				"'terraform apply' sets the role and then starts the environment.")
+			notStartedDetail(settingsUnsent, vanityUnsent))
 	} else if !applyRunning(ctx, r.client, env.ID, &plan, environmentRunning(plan.Status.ValueString()), &runningDiags) {
 		resp.Diagnostics.AddAttributeWarning(path.Root("running"), "Could not start or stop the environment after creating it",
 			runningDiags.Errors()[0].Detail()+" The configured value is kept in state, so the next plan shows the "+
@@ -970,6 +972,20 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// notStartedDetail says why Create left a stopped environment stopped, and
+// that the next apply sets what is missing before it starts the environment.
+func notStartedDetail(settingsUnsent, vanityUnsent bool) string {
+	missing, next := "its settings could not be applied, and starting it would deploy it without them", "applies the settings"
+	switch {
+	case settingsUnsent && vanityUnsent:
+		missing, next = "neither its settings nor its vanity domain could be set, and starting it would deploy it without them", "sets both"
+	case vanityUnsent:
+		missing, next = "its vanity domain could not be set, and starting it would deploy it without the configured one", "sets the vanity domain"
+	}
+	return "The environment was not started, because " + missing + ". The configured value is kept in state, so the " +
+		"next plan shows the change again, and 'terraform apply' " + next + " and then starts the environment."
 }
 
 // The API refuses to attach a database or cache that is creating or updating
