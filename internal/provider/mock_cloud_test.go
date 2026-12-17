@@ -73,6 +73,9 @@ type fakeCloud struct {
 	// startRoles is the AWS role each environment start deployed with, since
 	// a deployment keeps the role it starts with.
 	startRoles []string
+	// starts records what each environment start deployed: the environment
+	// as it was, and how many updates had landed by then.
+	starts []fakeStart
 
 	// Generic JSON:API store used by every resource other than applications
 	// and environments (which have bespoke handlers above). Keyed by
