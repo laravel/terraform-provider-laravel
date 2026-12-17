@@ -600,10 +600,10 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Optional:    true,
 				Computed:    true,
 				Description: "Build add-ons to install in the environment's image, by slug, such as [\"ffmpeg\", \"imagemagick\"]: " +
-					"software that Laravel Cloud's base images leave out (see https://cloud.laravel.com/docs/build-add-ons). " +
+					"software that Laravel Cloud's base images leave out (see https://laravel.com/cloud/docs/build-add-ons). " +
 					"This set replaces every add-on, and an empty set removes them all. Leave unset to keep the add-ons the " +
-					"environment has. Laravel Cloud checks the slugs, so one it does not offer for the organization's plan " +
-					"or the environment's language fails the apply, not the plan. Applies on the next deployment.",
+					"environment has. Laravel Cloud checks the slugs when the change is applied, not at plan time: it rejects " +
+					"one it does not offer for the organization's plan or the environment's language. Applies on the next deployment.",
 				PlanModifiers: []planmodifier.Set{
 					setplanmodifier.UseStateForUnknown(),
 				},
