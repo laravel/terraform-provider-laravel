@@ -9,6 +9,13 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.14.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.13.1...v1.14.0) (2026-12-17)
+
+
+### Features
+
+* **environment:** add the build_addons attribute ([#97](https://github.com/laravel/terraform-provider-laravel/issues/97)) ([e24bd4b](https://github.com/laravel/terraform-provider-laravel/commit/e24bd4bca15eb3a48db3822f7a8118ece87809e2))
+
 ## [1.13.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.13.0...v1.13.1) (2026-12-11)
 
 
