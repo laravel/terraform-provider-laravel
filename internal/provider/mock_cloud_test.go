@@ -55,6 +55,8 @@ type fakeCloud struct {
 	// failEnvUpdates makes that many of the next PATCH /environments calls
 	// fail with a 500, to model a follow-up update that does not land.
 	failEnvUpdates int
+	// failVanityDomains does the same for PUT /environments/{id}/vanity-domain.
+	failVanityDomains int
 	// attachments holds each environment's attached database, cache and
 	// WebSocket application by relationship name, reported only when the GET
 	// asks for them with include, as the API does.
@@ -71,6 +73,9 @@ type fakeCloud struct {
 	// startRoles is the AWS role each environment start deployed with, since
 	// a deployment keeps the role it starts with.
 	startRoles []string
+	// starts records what each environment start deployed: the environment
+	// as it was, and how many updates had landed by then.
+	starts []fakeStart
 
 	// Generic JSON:API store used by every resource other than applications
 	// and environments (which have bespoke handlers above). Keyed by
@@ -854,6 +859,11 @@ func (f *fakeCloud) setVanityDomain(w http.ResponseWriter, r *http.Request) {
 	env, ok := f.envs[r.PathValue("id")]
 	if !ok {
 		writeError(w, http.StatusNotFound, fmt.Errorf("environment not found"))
+		return
+	}
+	if f.failVanityDomains > 0 {
+		f.failVanityDomains--
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("server error"))
 		return
 	}
 	// The real API takes one DNS label and reports the full hostname.

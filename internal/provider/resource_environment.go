@@ -850,10 +850,13 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// live, billing environment that Terraform has no record of and cannot
 	// destroy. The vanity hostname is the only thing lost, and the next apply
 	// retries it, so this is a warning -- matching how the settings PATCH below
-	// already handles the same situation.
+	// already handles the same situation. As with the settings, a stopped
+	// environment is then left stopped rather than deployed without it.
+	vanityUnsent := false
 	if !configuredVanity.IsNull() && !configuredVanity.IsUnknown() {
 		updated, err := applyVanityDomain(ctx, r.client, env.ID, configuredVanity)
 		if err != nil {
+			vanityUnsent = true
 			resp.Diagnostics.AddWarning(
 				"Could not set the vanity domain after creating the environment",
 				"The environment was created, but setting its vanity domain failed: "+err.Error()+
@@ -865,8 +868,10 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		plan.VanityDomain = configuredVanity
 	}
 
-	// Whether the follow-up update failed with the AWS role in it.
-	roleUnsent := false
+	// Whether the follow-up update failed, so none of the settings in it,
+	// the AWS role included, reached the environment; and whether it landed
+	// but Laravel Cloud did not apply a setting in it.
+	settingsUnsent, settingsIgnored := false, false
 	patchReq := buildEnvironmentUpdateFromDiff(origPlan, env, adopted)
 	if wo, d := nightwatchTokenWO(ctx, req.Config); d.HasError() {
 		resp.Diagnostics.Append(d...)
@@ -897,6 +902,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 			// The configured value stays in state for now; the next refresh
 			// records null, so the next plan shows it and the update fails.
 			if patchReq.PostDeployCommand != nil && !patched.Attributes.PostDeployCommand.Reported {
+				settingsIgnored = true
 				resp.Diagnostics.AddAttributeWarning(path.Root("post_deploy_command"), postDeployIgnoredSummary, postDeployIgnoredDetail)
 			}
 			// The environment exists, so this is a warning: an error would
@@ -904,10 +910,12 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 			// The next refresh drops sleep_timeout, so the plan shows it again
 			// and the update fails with the same message.
 			if patchReq.SleepTimeout != nil && hibernationOff(patched) {
+				settingsIgnored = true
 				resp.Diagnostics.AddAttributeWarning(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
 			}
 		}
 		if err != nil {
+			settingsUnsent = true
 			// PATCH failed (e.g. dev server returns HTML). Keep the plan
 			// values in state so Terraform doesn't error. The next Read
 			// will detect drift if the remote values are different.
@@ -916,17 +924,17 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 				"The environment was created, but updating settings failed: "+err.Error()+
 					". The planned values are kept in state. Run 'terraform apply' again to retry.",
 			)
-			// nightwatch_token and filesystem_keys are never reported back,
-			// and aws_role_arn is not where Laravel Cloud refuses it, so no
-			// refresh could notice they were not applied and the next plan
-			// would send nothing. Mark them for Read to drop instead. The
-			// role has its own mark: one this update did not carry, as on an
-			// adopted environment that already has it, must stay recorded.
-			if patchReq.NightwatchToken != nil || patchReq.FilesystemKeys != nil {
-				resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentWriteOnlyKey, []byte("true"))...)
-			}
+			// A refresh cannot notice every setting that was not applied:
+			// some are never read back, such as nightwatch_token and
+			// php_version, and a response may leave others out. The next
+			// plan would send none of those, and the next apply would start
+			// the environment without them. Mark the environment for Read to
+			// drop them instead. aws_role_arn is not where Laravel Cloud
+			// refuses it, so the role has its own mark: one this update did
+			// not carry, as on an adopted environment that already has it,
+			// must stay recorded.
+			resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, []byte("true"))...)
 			if patchReq.AwsRoleArn != nil {
-				roleUnsent = true
 				resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, []byte("true"))...)
 			}
 		}
@@ -954,14 +962,14 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// whether the environment really is running, so the next plan offers the
 	// change again, and Update retries it or fails with the API's reason.
 	var runningDiags diag.Diagnostics
-	if roleUnsent && isSet(plan.Running) && plan.Running.ValueBool() && !environmentRunning(plan.Status.ValueString()) {
-		// Starting deploys the environment, and a deployment keeps the role
-		// it starts with, so this one would run without the configured role
-		// until the next deployment. The next apply sets the role first.
+	if (settingsUnsent || settingsIgnored || vanityUnsent) && isSet(plan.Running) && plan.Running.ValueBool() &&
+		!environmentRunning(plan.Status.ValueString()) {
+		// Starting deploys the environment, so it would run without what is
+		// missing until a later deployment: a deployment keeps the AWS role it
+		// starts with, for one. Update sends what is missing before it starts
+		// the environment, and fails without starting it if that is refused.
 		resp.Diagnostics.AddAttributeWarning(path.Root("running"), "Environment not started",
-			"The environment was not started, because its AWS role could not be set and a deployment keeps the role "+
-				"it starts with. The configured value is kept in state, so the next plan shows the change again, and "+
-				"'terraform apply' sets the role and then starts the environment.")
+			notStartedDetail(settingsUnsent, settingsIgnored, vanityUnsent))
 	} else if !applyRunning(ctx, r.client, env.ID, &plan, environmentRunning(plan.Status.ValueString()), &runningDiags) {
 		resp.Diagnostics.AddAttributeWarning(path.Root("running"), "Could not start or stop the environment after creating it",
 			runningDiags.Errors()[0].Detail()+" The configured value is kept in state, so the next plan shows the "+
@@ -970,6 +978,25 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// notStartedDetail says why Create left a stopped environment stopped, and
+// that the next apply starts it only once nothing configured is missing.
+func notStartedDetail(settingsUnsent, settingsIgnored, vanityUnsent bool) string {
+	var reasons []string
+	if settingsUnsent {
+		reasons = append(reasons, "its settings could not be applied")
+	}
+	if settingsIgnored {
+		reasons = append(reasons, "Laravel Cloud did not apply some of its settings")
+	}
+	if vanityUnsent {
+		reasons = append(reasons, "its vanity domain could not be set")
+	}
+	return "The environment was not started, because " + strings.Join(reasons, " and ") + ". Starting it " +
+		"deploys it, and it would run without that configuration. The configured value is kept in state, so the " +
+		"next plan shows the change again, and 'terraform apply' starts the environment once the configuration is " +
+		"in place."
 }
 
 // The API refuses to attach a database or cache that is creating or updating
@@ -1040,13 +1067,11 @@ func (r *EnvironmentResource) Read(ctx context.Context, req resource.ReadRequest
 	resp.Diagnostics.Append(setPostDeployUnavailable(ctx, resp.Private, env)...)
 	// Settings that never reached the API after create are dropped from state,
 	// so the next plan shows them being added and sends them.
-	if pending, d := req.Private.GetKey(ctx, unsentWriteOnlyKey); d.HasError() {
+	if pending, d := req.Private.GetKey(ctx, unsentSettingsKey); d.HasError() {
 		resp.Diagnostics.Append(d...)
 		return
 	} else if len(pending) > 0 {
-		state.NightwatchToken = types.StringNull()
-		state.NightwatchTokenWOVersion = types.Int64Null()
-		state.FilesystemKeys = nil
+		dropUnconfirmedSettings(env, &state)
 	}
 	// A role that never reached the API is dropped only while the API does not
 	// report it. A reported one was read back above, so the next plan already
@@ -1075,14 +1100,65 @@ func nightwatchTokenWO(ctx context.Context, config tfsdk.Config) (types.String, 
 	return wo, d
 }
 
-// unsentWriteOnlyKey is the private state key that records an environment
-// whose nightwatch_token and filesystem_keys failed to reach the API on
-// create, and unsentAwsRoleKey one whose aws_role_arn did. An update that
-// succeeds clears both.
+// unsentSettingsKey is the private state key that records an environment
+// whose settings failed to reach the API on create, and unsentAwsRoleKey one
+// whose aws_role_arn did. An update that succeeds clears both. The first keeps
+// the name it had when it covered only the write-only settings, so a mark
+// recorded then still counts.
 const (
-	unsentWriteOnlyKey = "unsent_write_only"
-	unsentAwsRoleKey   = "unsent_aws_role"
+	unsentSettingsKey = "unsent_write_only"
+	unsentAwsRoleKey  = "unsent_aws_role"
 )
+
+// dropUnconfirmedSettings drops the settings a refresh cannot confirm: those
+// Read never refreshes, and those the response leaves out. Read calls it while
+// the settings sent after create are unconfirmed, so each one that is
+// configured shows in the next plan, and Update sends it before it starts the
+// environment. One that is not configured is null already, as Create left it.
+func dropUnconfirmedSettings(env *client.EnvironmentData, state *EnvironmentResourceModel) {
+	state.NightwatchToken = types.StringNull()
+	state.NightwatchTokenWOVersion = types.Int64Null()
+	state.FilesystemKeys = nil
+	state.PHPVersion = types.StringNull()
+	state.SleepTimeout = types.Int64Null()
+	state.UsesVanityDomain = types.BoolNull()
+	state.UsesPurgeEdgeCacheOnDeploy = types.BoolNull()
+
+	a := env.Attributes
+	if a.Color == nil {
+		state.Color = types.StringNull()
+	}
+	if a.Timeout == nil {
+		state.Timeout = types.Int64Null()
+	}
+	if a.ShutdownTimeout == nil {
+		state.ShutdownTimeout = types.Int64Null()
+	}
+	if a.BuildAddons == nil {
+		state.BuildAddons = types.SetNull(types.StringType)
+	}
+	rh := a.NetworkSettings.ResponseHeaders
+	if rh.Frame == nil {
+		state.ResponseHeadersFrame = types.StringNull()
+	}
+	if rh.ContentType == nil {
+		state.ResponseHeadersContentType = types.StringNull()
+	}
+	if rh.RobotsTag == nil {
+		state.ResponseHeadersRobotsTag = types.StringNull()
+	}
+	if rh.HSTS == nil {
+		state.ResponseHeadersHSTSMaxAge = types.Int64Null()
+		state.ResponseHeadersHSTSIncludeSubdomains = types.BoolNull()
+		state.ResponseHeadersHSTSPreload = types.BoolNull()
+	}
+	if a.NetworkSettings.Firewall.BlockPath == nil {
+		state.FirewallBlockPath = types.BoolNull()
+	}
+	if a.NetworkSettings.Firewall.BrowserIntegrityCheck == nil {
+		state.FirewallBrowserIntegrityCheck = types.BoolNull()
+	}
+}
 
 func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan EnvironmentResourceModel
@@ -1162,7 +1238,7 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.AddAttributeError(path.Root("post_deploy_command"), postDeployIgnoredSummary, postDeployIgnoredDetail)
 		return
 	}
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentWriteOnlyKey, nil)...)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, nil)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, nil)...)
 
 	// Keep plan values in state rather than overwriting from the API
