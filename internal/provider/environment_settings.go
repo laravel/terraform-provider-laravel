@@ -1,13 +1,14 @@
 package provider
 
 import (
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
 // This file maps the environment settings that sit outside the original
-// attribute set: serving, start command, hibernation wake-ups, Nightwatch,
-// bucket attachments, response headers and firewall toggles.
+// attribute set: serving, start command, build add-ons, hibernation wake-ups,
+// Nightwatch, bucket attachments, response headers and firewall toggles.
 //
 // Readable settings follow the same rules as the rest of the resource: Read
 // overwrites them from the API, and a setting the configuration leaves unset
@@ -59,6 +60,31 @@ func hstsFromAPI(env *client.EnvironmentData) (maxAge types.Int64, includeSubdom
 	return types.Int64PointerValue(h.MaxAge), types.BoolValue(h.IncludeSubdomains), types.BoolValue(h.Preload)
 }
 
+// buildAddonsFromAPI maps the reported add-ons onto the attribute: null when
+// the API does not report them, and an empty set when there are none.
+func buildAddonsFromAPI(api *[]string) types.Set {
+	if api == nil {
+		return types.SetNull(types.StringType)
+	}
+	slugs := make([]attr.Value, 0, len(*api))
+	for _, slug := range *api {
+		slugs = append(slugs, types.StringValue(slug))
+	}
+	return types.SetValueMust(types.StringType, slugs)
+}
+
+// buildAddonsRequest renders the add-ons for the PATCH body. An empty set
+// becomes an empty list, which removes every add-on.
+func buildAddonsRequest(v types.Set) *[]string {
+	slugs := make([]string, 0, len(v.Elements()))
+	for _, e := range v.Elements() {
+		if slug, ok := e.(types.String); ok {
+			slugs = append(slugs, slug.ValueString())
+		}
+	}
+	return &slugs
+}
+
 // mapSettingsToState copies the readable settings from an API response.
 func mapSettingsToState(env *client.EnvironmentData, state *EnvironmentResourceModel) {
 	a := env.Attributes
@@ -66,6 +92,9 @@ func mapSettingsToState(env *client.EnvironmentData, state *EnvironmentResourceM
 	state.ServingRoot = servingRootFromAPI(env)
 	state.StartCommand = types.StringPointerValue(a.StartCommand)
 	state.HibernationWakeUpInterval = wakeUpIntervalFromAPI(a.HibernationWakeUpInterval, state.HibernationWakeUpInterval)
+	if a.BuildAddons != nil {
+		state.BuildAddons = buildAddonsFromAPI(a.BuildAddons)
+	}
 	// The published response schema leaves some of these out (robots_tag and
 	// browser_integrity_check among them). A setting the response does not
 	// carry keeps its prior value: reading its absence as null would plan to
@@ -104,6 +133,9 @@ func keepBoolIfAbsent(dst *types.Bool, api *bool) {
 func setUnknownSettingsFromAPI(plan *EnvironmentResourceModel, env *client.EnvironmentData) {
 	var api EnvironmentResourceModel
 	mapSettingsToState(env, &api)
+	if plan.BuildAddons.IsUnknown() {
+		plan.BuildAddons = buildAddonsFromAPI(env.Attributes.BuildAddons)
+	}
 	for _, f := range []struct{ plan, api *types.String }{
 		{&plan.ServingMode, &api.ServingMode},
 		{&plan.ServingRoot, &api.ServingRoot},
@@ -211,6 +243,10 @@ func addSettingsFromStateDiff(req *client.UpdateEnvironmentRequest, plan, state 
 		req.StartCommand = nullableStringRequest(plan.StartCommand)
 		changed = true
 	}
+	if isSet(plan.BuildAddons) && !plan.BuildAddons.Equal(state.BuildAddons) {
+		req.BuildAddons = buildAddonsRequest(plan.BuildAddons)
+		changed = true
+	}
 	if !plan.HibernationWakeUpInterval.Equal(state.HibernationWakeUpInterval) {
 		req.HibernationWakeUpInterval = wakeUpIntervalRequest(plan.HibernationWakeUpInterval)
 		changed = true
@@ -277,6 +313,10 @@ func addSettingsFromCreateDiff(req *client.UpdateEnvironmentRequest, plan Enviro
 	}
 	if isSet(plan.StartCommand) && !plan.StartCommand.Equal(api.StartCommand) {
 		req.StartCommand = nullableStringRequest(plan.StartCommand)
+		changed = true
+	}
+	if isSet(plan.BuildAddons) && !plan.BuildAddons.Equal(buildAddonsFromAPI(env.Attributes.BuildAddons)) {
+		req.BuildAddons = buildAddonsRequest(plan.BuildAddons)
 		changed = true
 	}
 	if isSet(plan.HibernationWakeUpInterval) && !plan.HibernationWakeUpInterval.Equal(wakeUpIntervalFromAPI(env.Attributes.HibernationWakeUpInterval, plan.HibernationWakeUpInterval)) {

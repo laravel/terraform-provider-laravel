@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -74,6 +75,7 @@ type EnvironmentResourceModel struct {
 	ServingMode                          types.String         `tfsdk:"serving_mode"`
 	ServingRoot                          types.String         `tfsdk:"serving_root"`
 	StartCommand                         types.String         `tfsdk:"start_command"`
+	BuildAddons                          types.Set            `tfsdk:"build_addons"`
 	HibernationWakeUpInterval            types.Int64          `tfsdk:"hibernation_wake_up_interval"`
 	NightwatchToken                      types.String         `tfsdk:"nightwatch_token"`
 	NightwatchTokenWO                    types.String         `tfsdk:"nightwatch_token_wo"`
@@ -591,6 +593,19 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 							Description: "Whether this is the default disk. At most one attachment can be. Defaults to false.",
 						},
 					},
+				},
+			},
+			"build_addons": schema.SetAttribute{
+				ElementType: types.StringType,
+				Optional:    true,
+				Computed:    true,
+				Description: "Build add-ons to install in the environment's image, by slug, such as [\"ffmpeg\", \"imagemagick\"]: " +
+					"software that Laravel Cloud's base images leave out (see https://laravel.com/cloud/docs/build-add-ons). " +
+					"This set replaces every add-on, and an empty set removes them all. Leave unset to keep the add-ons the " +
+					"environment has. Laravel Cloud checks the slugs when the change is applied, not at plan time: it rejects " +
+					"one it does not offer for the organization's plan or the environment's language. Applies on the next deployment.",
+				PlanModifiers: []planmodifier.Set{
+					setplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"response_headers_frame": schema.StringAttribute{

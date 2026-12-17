@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -201,6 +202,14 @@ func (f *fakeCloud) applyEnvironmentSettings(env *client.EnvironmentData, req cl
 		} else {
 			a.HibernationWakeUpInterval = ptr(int64(req.HibernationWakeUpInterval.Value))
 		}
+	}
+	if req.BuildAddons != nil {
+		for _, slug := range *req.BuildAddons {
+			if !slices.Contains([]string{"ffmpeg", "imagemagick"}, slug) {
+				return fmt.Errorf("the selected build add-on %q is invalid", slug)
+			}
+		}
+		a.BuildAddons = req.BuildAddons
 	}
 	rh := &a.NetworkSettings.ResponseHeaders
 	if req.ResponseHeadersFrame != nil {

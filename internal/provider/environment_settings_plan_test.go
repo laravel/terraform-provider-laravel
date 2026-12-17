@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -215,6 +216,140 @@ func TestEnvironmentOmittedSettingsPlan(t *testing.T) {
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("response_headers_robots_tag"), knownvalue.StringExact("noindex, nofollow")),
 					statecheck.ExpectKnownValue(addr, tfjsonpath.New("firewall_browser_integrity_check"), knownvalue.Bool(false)),
+				},
+			},
+		},
+	})
+}
+
+// TestEnvironmentBuildAddonsPlan drives build_addons through create, an empty
+// re-plan in another order, a change made in the dashboard, removal from the
+// configuration, and an empty set, which must send [] rather than omit the
+// field.
+func TestEnvironmentBuildAddonsPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_environment.env"
+	config := func(addons string) string {
+		return environmentSettingsConfig(baseURL, "  build_addons = "+addons)
+	}
+	unset := environmentSettingsConfig(baseURL, "")
+	setInDashboard := func(addons ...string) func() {
+		return func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, env := range f.envs {
+				env.Attributes.BuildAddons = &addons
+			}
+		}
+	}
+	sent := func(want ...any) resource.TestCheckFunc {
+		return func(*terraform.State) error {
+			body, err := lastEnvUpdate(f)
+			if err != nil {
+				return err
+			}
+			got, ok := body["build_addons"].([]any)
+			if !ok || len(got) != len(want) {
+				return fmt.Errorf("build_addons = %v, want %v", body["build_addons"], want)
+			}
+			for _, w := range want {
+				if !slices.Contains(got, w) {
+					return fmt.Errorf("build_addons = %v, want %v", got, want)
+				}
+			}
+			return nil
+		}
+	}
+	has := func(want ...string) statecheck.StateCheck {
+		checks := make([]knownvalue.Check, 0, len(want))
+		for _, w := range want {
+			checks = append(checks, knownvalue.StringExact(w))
+		}
+		return statecheck.ExpectKnownValue(addr, tfjsonpath.New("build_addons"), knownvalue.SetExact(checks))
+	}
+	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:            config(`["ffmpeg", "imagemagick"]`),
+				ConfigStateChecks: []statecheck.StateCheck{has("ffmpeg", "imagemagick")},
+				Check:             sent("ffmpeg", "imagemagick"),
+			},
+			{
+				Config:           config(`["imagemagick", "ffmpeg"]`),
+				ConfigPlanChecks: emptyPlan,
+			},
+			{
+				// An add-on removed in the dashboard is put back.
+				PreConfig: setInDashboard("imagemagick"),
+				Config:    config(`["ffmpeg", "imagemagick"]`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+				}},
+				Check: sent("ffmpeg", "imagemagick"),
+			},
+			{
+				// Removed from the configuration: the add-ons stay.
+				Config:            unset,
+				ConfigPlanChecks:  emptyPlan,
+				ConfigStateChecks: []statecheck.StateCheck{has("ffmpeg", "imagemagick")},
+			},
+			{
+				// While unset, a change made in the dashboard is adopted.
+				PreConfig:         setInDashboard("ffmpeg"),
+				Config:            unset,
+				ConfigPlanChecks:  emptyPlan,
+				ConfigStateChecks: []statecheck.StateCheck{has("ffmpeg")},
+			},
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"edge_network_id", "php_version"},
+			},
+			{
+				Config:            config(`[]`),
+				ConfigStateChecks: []statecheck.StateCheck{has()},
+				Check:             sent(),
+			},
+			{
+				Config:           config(`[]`),
+				ConfigPlanChecks: emptyPlan,
+			},
+			{
+				Config:      config(`["no-such-addon"]`),
+				ExpectError: regexp.MustCompile(`no-such-addon`),
+			},
+		},
+	})
+}
+
+// TestEnvironmentBuildAddonsNotReportedPlan covers a response without
+// build_addons: a refresh keeps the configured set rather than planning to
+// send it again forever, and an environment that sets none still applies.
+func TestEnvironmentBuildAddonsNotReportedPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_environment.env"
+	config := environmentSettingsConfig(baseURL, `  build_addons = ["ffmpeg"]`)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for _, env := range f.envs {
+						env.Attributes.BuildAddons = nil
+					}
+				},
+				Config:           config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("build_addons"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact("ffmpeg")})),
 				},
 			},
 		},

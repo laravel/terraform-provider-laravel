@@ -786,6 +786,7 @@ func (f *fakeCloud) newEnvironment(appID, name, branch string) *client.Environme
 			NetworkSettings:   newEnvironmentNetwork("default"),
 			Serving:           &client.EnvironmentServing{Mode: "process"},
 			BuildCommand:      ptr("composer install --no-dev"),
+			BuildAddons:       &[]string{},
 			DisplayName:       ptr(name),
 			Framework:         ptr("laravel"),
 			Language:          ptr("php"),
