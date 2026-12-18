@@ -3,12 +3,12 @@
 page_title: "laravel_cloud_deployment Resource - Laravel Cloud"
 subcategory: ""
 description: |-
-  Initiates a deployment on a Laravel Cloud environment. While the environment's resources (such as a cache or database) are still provisioning, Laravel Cloud queues the deployment instead of starting it; Terraform waits for it to start, for up to the 30 minutes Laravel Cloud keeps it queued, and records the deployment it started.
+  Initiates a deployment on a Laravel Cloud environment. While the environment's resources (such as a cache or database) are still provisioning, Laravel Cloud queues the deployment instead of starting it; Terraform waits for it to start, for up to the 30 minutes Laravel Cloud keeps it queued, and records the deployment it started. It does not check that the environment's configuration is in place. When laravel_cloud_environment creates the environment in the same apply and Laravel Cloud refuses part of its configuration, that apply fails and the deployment does not run. When it takes over an existing environment, it only warns, and the deployment runs without what is missing.
 ---
 
 # laravel_cloud_deployment (Resource)
 
-Initiates a deployment on a Laravel Cloud environment. While the environment's resources (such as a cache or database) are still provisioning, Laravel Cloud queues the deployment instead of starting it; Terraform waits for it to start, for up to the 30 minutes Laravel Cloud keeps it queued, and records the deployment it started.
+Initiates a deployment on a Laravel Cloud environment. While the environment's resources (such as a cache or database) are still provisioning, Laravel Cloud queues the deployment instead of starting it; Terraform waits for it to start, for up to the 30 minutes Laravel Cloud keeps it queued, and records the deployment it started. It does not check that the environment's configuration is in place. When laravel_cloud_environment creates the environment in the same apply and Laravel Cloud refuses part of its configuration, that apply fails and the deployment does not run. When it takes over an existing environment, it only warns, and the deployment runs without what is missing.
 
 ~> **Beta:** This provider is in beta and may change between releases.
 

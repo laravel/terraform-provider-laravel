@@ -186,25 +186,37 @@ func TestEnvironmentAwsRolePlan(t *testing.T) {
 }
 
 // TestEnvironmentAwsRoleRefusedPlan: Laravel Cloud refuses a role without
-// bring your own IAM role, and on shared compute. On create the environment
-// exists by then, so the apply warns, and the next plan sends the role again
-// rather than recording one the platform never took.
+// bring your own IAM role, and on shared compute. On create, the new
+// environment is deleted again and the apply fails with Laravel Cloud's
+// reason, so nothing records a role the platform never took. On update, the
+// apply fails the same way.
 func TestEnvironmentAwsRoleRefusedPlan(t *testing.T) {
 	const addr = "laravel_cloud_environment.worker"
 
 	t.Run("not enabled", func(t *testing.T) {
 		f, baseURL := newFakeCloud(t)
+		refused := regexp.MustCompile(`(?s)needs\s+bring\s+your\s+own\s+IAM\s+role.*Environment\s+deleted\s+again`)
 		resource.Test(t, resource.TestCase{
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			Steps: []resource.TestStep{
 				{
-					Config:             awsRoleConfig(baseURL, "dc-1", awsRoleA),
-					Check:              workerRoleIs(f, ""),
-					ExpectNonEmptyPlan: true,
+					Config:      awsRoleConfig(baseURL, "dc-1", awsRoleA),
+					ExpectError: refused,
 				},
 				{
+					// Nothing was left behind, so the next apply creates the
+					// environment again, and is refused again.
+					PreConfig: func() {
+						f.mu.Lock()
+						defer f.mu.Unlock()
+						for _, e := range f.envs {
+							if e.Attributes.Name == "worker" {
+								t.Errorf("environment worker was left behind")
+							}
+						}
+					},
 					Config:      awsRoleConfig(baseURL, "dc-1", awsRoleA),
-					ExpectError: regexp.MustCompile(`needs\s+bring\s+your\s+own\s+IAM\s+role`),
+					ExpectError: refused,
 				},
 			},
 		})

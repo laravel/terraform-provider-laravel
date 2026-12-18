@@ -55,8 +55,13 @@ type fakeCloud struct {
 	// failEnvUpdates makes that many of the next PATCH /environments calls
 	// fail with a 500, to model a follow-up update that does not land.
 	failEnvUpdates int
-	// failVanityDomains does the same for PUT /environments/{id}/vanity-domain.
+	// failVanityDomains does the same for PUT /environments/{id}/vanity-domain,
+	// and failEnvDeletes for DELETE /environments/{id}.
 	failVanityDomains int
+	failEnvDeletes    int
+	// promoteOnUpdate makes an environment its application's default when an
+	// update to it lands.
+	promoteOnUpdate bool
 	// attachments holds each environment's attached database, cache and
 	// WebSocket application by relationship name, reported only when the GET
 	// asks for them with include, as the API does.
@@ -956,6 +961,15 @@ func (f *fakeCloud) updateEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.envUpdates = append(f.envUpdates, req)
+	if f.promoteOnUpdate {
+		// As if someone made this environment its application's default
+		// while the update ran.
+		if app := f.apps[env.Relationships.Application.RelatedID()]; app != nil {
+			app.Relationships.DefaultEnvironment = client.Relationship{
+				Data: &client.ResourceIdentifier{Type: "environments", ID: env.ID},
+			}
+		}
+	}
 	a := &env.Attributes
 	if req.AwsRoleArn != nil {
 		a.AwsRoleArn.Value = nil
@@ -1076,6 +1090,11 @@ func (f *fakeCloud) deleteEnvironment(w http.ResponseWriter, r *http.Request) {
 				"To delete it, first set another environment as the production environment."))
 			return
 		}
+	}
+	if f.failEnvDeletes > 0 {
+		f.failEnvDeletes--
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("server error"))
+		return
 	}
 	delete(f.envs, id)
 	w.WriteHeader(http.StatusNoContent)
