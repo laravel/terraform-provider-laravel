@@ -123,8 +123,9 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"other settings in later requests. If it refuses any of them for an environment Terraform created, the " +
 			"apply fails and Terraform deletes the environment again, so nothing in that apply deploys it without " +
 			"them. For an environment Terraform took over, the apply only warns, and the next apply sends what is " +
-			"missing. Don't set create_before_destroy on this resource: when Terraform replaces an environment, the " +
-			"replacement takes over the existing environment with the same name, and Terraform then deletes it.",
+			"missing. With create_before_destroy, replacing an environment does not create a new one: the " +
+			"replacement takes over the existing environment with the same name, as for any environment Terraform " +
+			"takes over, and Terraform then removes the replaced instance from state without deleting the environment.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
@@ -782,6 +783,11 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 				"cluster_id on laravel_cloud_application chooses the cluster when the application is created.", wantName, where))
 		return
 	}
+	// A create_before_destroy replacement takes over the environment it
+	// replaces here; Delete must then not delete it (see takeovers).
+	if adopted {
+		recordTakeover(r.client, env.ID)
+	}
 
 	if env == nil {
 		createReq := client.CreateEnvironmentRequest{
@@ -1373,6 +1379,17 @@ func (r *EnvironmentResource) Delete(ctx context.Context, req resource.DeleteReq
 	}
 
 	envID := state.ID.ValueString()
+
+	// A create_before_destroy replacement took over this same environment
+	// earlier in this apply and manages it now, so deleting the replaced
+	// instance must not delete it, or detach anything from it. Only the
+	// replaced instance leaves state.
+	if tookOver(r.client, envID) {
+		resp.Diagnostics.AddWarning("Environment not deleted",
+			fmt.Sprintf("Environment %q was taken over by its replacement earlier in this apply, which manages it now, "+
+				"so it was not deleted. Terraform removed only the replaced instance from state.", state.Name.ValueString()))
+		return
+	}
 
 	// The API refuses to delete an application's default environment, which
 	// this resource manages when it took over the one created with the
