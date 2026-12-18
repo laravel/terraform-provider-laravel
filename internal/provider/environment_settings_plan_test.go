@@ -356,29 +356,32 @@ func TestEnvironmentBuildAddonsNotReportedPlan(t *testing.T) {
 	})
 }
 
-// TestEnvironmentUnsentWriteOnlyPlan covers a create whose follow-up update
-// fails. The API never reports nightwatch_token or filesystem_keys, so unless
-// the provider remembers they were not sent, state claims them and no later
-// plan would ever send them.
+// TestEnvironmentUnsentWriteOnlyPlan covers taking over an environment whose
+// follow-up update then fails. The API never reports nightwatch_token or
+// filesystem_keys, so unless the provider remembers they were not sent, state
+// claims them and no later plan would ever send them. (A new environment whose
+// update fails is deleted again instead; see TestEnvironmentCreateRollbackPlan.)
 func TestEnvironmentUnsentWriteOnlyPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
-	addr := "laravel_cloud_environment.env"
-	config := environmentSettingsConfig(baseURL, fmt.Sprintf(`
+	addr := "laravel_cloud_environment.production"
+	app, config := takeoverConfig(baseURL, fmt.Sprintf(`
   nightwatch_token = %q
   filesystem_keys  = [{ key_id = "key-1", disk = "s3" }]
 `, testNightwatchToken))
 
-	f.mu.Lock()
-	f.failEnvUpdates = 1
-	f.mu.Unlock()
-
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
+			{Config: app},
 			{
-				// The environment is created; the settings update fails and
-				// is reported as a warning, and the refresh after it already
-				// plans to send the two settings again.
+				// The environment is taken over; the settings update fails
+				// and is reported as a warning, and the refresh after it
+				// already plans to send the two settings again.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.failEnvUpdates = 1
+				},
 				Config:             config,
 				ExpectNonEmptyPlan: true,
 				Check: func(*terraform.State) error {

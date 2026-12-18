@@ -55,8 +55,10 @@ type fakeCloud struct {
 	// failEnvUpdates makes that many of the next PATCH /environments calls
 	// fail with a 500, to model a follow-up update that does not land.
 	failEnvUpdates int
-	// failVanityDomains does the same for PUT /environments/{id}/vanity-domain.
+	// failVanityDomains does the same for PUT /environments/{id}/vanity-domain,
+	// and failEnvDeletes for DELETE /environments/{id}.
 	failVanityDomains int
+	failEnvDeletes    int
 	// attachments holds each environment's attached database, cache and
 	// WebSocket application by relationship name, reported only when the GET
 	// asks for them with include, as the API does.
@@ -1076,6 +1078,11 @@ func (f *fakeCloud) deleteEnvironment(w http.ResponseWriter, r *http.Request) {
 				"To delete it, first set another environment as the production environment."))
 			return
 		}
+	}
+	if f.failEnvDeletes > 0 {
+		f.failEnvDeletes--
+		writeError(w, http.StatusInternalServerError, fmt.Errorf("server error"))
+		return
 	}
 	delete(f.envs, id)
 	w.WriteHeader(http.StatusNoContent)

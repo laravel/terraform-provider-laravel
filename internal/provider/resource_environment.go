@@ -117,7 +117,13 @@ func (r *EnvironmentResource) Metadata(_ context.Context, req resource.MetadataR
 
 func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages a Laravel Cloud environment.",
+		Description: "Manages a Laravel Cloud environment. If the application already has an environment with this " +
+			"name, such as the default environment Laravel Cloud creates with an application, Terraform takes it over " +
+			"instead of creating another. Laravel Cloud creates an environment first and sets its vanity domain and " +
+			"other settings in later requests. If it refuses any of them for an environment Terraform created, the " +
+			"apply fails and Terraform deletes the environment again, so nothing in that apply deploys it without " +
+			"them. For an environment Terraform took over, the apply only warns, and the next apply sends what is " +
+			"missing.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
@@ -846,22 +852,29 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// A configured vanity domain is applied through its own endpoint.
 	//
 	// The environment already exists at this point, so a failure here must NOT
-	// abort Create: returning early would skip resp.State.Set below and leave a
-	// live, billing environment that Terraform has no record of and cannot
-	// destroy. The vanity hostname is the only thing lost, and the next apply
-	// retries it, so this is a warning -- matching how the settings PATCH below
-	// already handles the same situation. As with the settings, a stopped
-	// environment is then left stopped rather than deployed without it.
+	// return early: that would skip resp.State.Set below and leave a live,
+	// billing environment that Terraform has no record of and cannot destroy.
+	// What Laravel Cloud refuses here and in the settings update below goes
+	// into refused for an environment this apply created, which is rolled back
+	// further down, and is a warning for one it took over, which the next
+	// apply retries. A stopped one is then left stopped rather than deployed
+	// without it.
+	var refused diag.Diagnostics
 	vanityUnsent := false
 	if !configuredVanity.IsNull() && !configuredVanity.IsUnknown() {
 		updated, err := applyVanityDomain(ctx, r.client, env.ID, configuredVanity)
 		if err != nil {
 			vanityUnsent = true
-			resp.Diagnostics.AddWarning(
-				"Could not set the vanity domain after creating the environment",
-				"The environment was created, but setting its vanity domain failed: "+err.Error()+
-					". The configured value is kept in state; run 'terraform apply' again to retry.",
-			)
+			if adopted {
+				resp.Diagnostics.AddWarning(
+					"Could not set the vanity domain after creating the environment",
+					"The environment was created, but setting its vanity domain failed: "+err.Error()+
+						". The configured value is kept in state; run 'terraform apply' again to retry.",
+				)
+			} else {
+				refused.AddError("Could not set the environment's vanity domain",
+					"Laravel Cloud refused the vanity domain: "+err.Error()+".")
+			}
 		} else if updated != nil {
 			setVanityFromAPI(&plan, updated)
 		}
@@ -869,9 +882,20 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	}
 
 	// Whether the follow-up update failed, so none of the settings in it,
-	// the AWS role included, reached the environment; and whether it landed
-	// but Laravel Cloud did not apply a setting in it.
-	settingsUnsent, settingsIgnored := false, false
+	// the AWS role included, reached the environment; whether it landed but
+	// Laravel Cloud did not apply a setting in it; and whether it landed at
+	// all, attaching what it names.
+	settingsUnsent, settingsIgnored, patchLanded := false, false, false
+	// ignoredSetting reports a setting Laravel Cloud accepted without
+	// applying it.
+	ignoredSetting := func(attribute, summary, detail string) {
+		settingsIgnored = true
+		if adopted {
+			resp.Diagnostics.AddAttributeWarning(path.Root(attribute), summary, detail)
+		} else {
+			refused.AddAttributeError(path.Root(attribute), summary, detail)
+		}
+	}
 	patchReq := buildEnvironmentUpdateFromDiff(origPlan, env, adopted)
 	if wo, d := nightwatchTokenWO(ctx, req.Config); d.HasError() {
 		resp.Diagnostics.Append(d...)
@@ -884,6 +908,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	}
 	if patchReq != nil {
 		patched, err := updateEnvironmentWhenReady(ctx, r.client, env.ID, *patchReq)
+		patchLanded = err == nil
 		if err == nil && patched != nil {
 			// Read-only values the PATCH changed must come from its response.
 			// php_version is sent as "8.4:1" and reported back only as a major
@@ -902,28 +927,32 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 			// The configured value stays in state for now; the next refresh
 			// records null, so the next plan shows it and the update fails.
 			if patchReq.PostDeployCommand != nil && !patched.Attributes.PostDeployCommand.Reported {
-				settingsIgnored = true
-				resp.Diagnostics.AddAttributeWarning(path.Root("post_deploy_command"), postDeployIgnoredSummary, postDeployIgnoredDetail)
+				ignoredSetting("post_deploy_command", postDeployIgnoredSummary, postDeployIgnoredDetail)
 			}
-			// The environment exists, so this is a warning: an error would
+			// On an adopted environment this is a warning: an error would
 			// taint it and the next apply would replace it, to the same end.
 			// The next refresh drops sleep_timeout, so the plan shows it again
 			// and the update fails with the same message.
 			if patchReq.SleepTimeout != nil && hibernationOff(patched) {
-				settingsIgnored = true
-				resp.Diagnostics.AddAttributeWarning(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
+				ignoredSetting("sleep_timeout", hibernationRefusedSummary, hibernationRefusedDetail)
 			}
 		}
 		if err != nil {
 			settingsUnsent = true
-			// PATCH failed (e.g. dev server returns HTML). Keep the plan
-			// values in state so Terraform doesn't error. The next Read
-			// will detect drift if the remote values are different.
-			resp.Diagnostics.AddWarning(
-				"Could not apply all settings after creation",
-				"The environment was created, but updating settings failed: "+err.Error()+
-					". The planned values are kept in state. Run 'terraform apply' again to retry.",
-			)
+			// PATCH failed (e.g. dev server returns HTML). On an adopted
+			// environment, keep the plan values in state so Terraform
+			// doesn't error. The next Read will detect drift if the remote
+			// values are different.
+			if adopted {
+				resp.Diagnostics.AddWarning(
+					"Could not apply all settings after creation",
+					"The environment was created, but updating settings failed: "+err.Error()+
+						". The planned values are kept in state. Run 'terraform apply' again to retry.",
+				)
+			} else {
+				refused.AddError("Could not apply the environment's settings",
+					"Laravel Cloud refused the settings sent after creating the environment: "+err.Error()+".")
+			}
 			// A refresh cannot notice every setting that was not applied:
 			// some are never read back, such as nightwatch_token and
 			// php_version, and a response may leave others out. The next
@@ -953,6 +982,19 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	resolveUnknownStringToNull(&plan.PHPVersion)
 	// Still unknown when no follow-up update was needed or it failed.
 	setUnknownStringPtrFromAPI(&plan.DeployHookURL, env.Attributes.DeployHookURL)
+
+	// Laravel Cloud did not take all of a new environment's configuration. A
+	// warning, as for an adopted environment, would let whatever depends on
+	// the environment in this apply, such as a laravel_cloud_deployment,
+	// deploy it without that configuration. So the create is rolled back:
+	// the environment is deleted again, the apply fails, and the next apply
+	// creates it again. An adopted environment existed before this apply and
+	// is never deleted, so refused is always empty for one.
+	if refused.HasError() {
+		resp.Diagnostics.Append(refused...)
+		r.rollBackCreate(ctx, plan, patchLanded, resp)
+		return
+	}
 
 	// The environment exists, so failing to start or stop it is a warning: an
 	// error would taint it and the next apply would replace it. The usual case
@@ -997,6 +1039,42 @@ func notStartedDetail(settingsUnsent, settingsIgnored, vanityUnsent bool) string
 		"deploys it, and it would run without that configuration. The configured value is kept in state, so the " +
 		"next plan shows the change again, and 'terraform apply' starts the environment once the configuration is " +
 		"in place."
+}
+
+// rollBackCreate deletes again an environment Create made but whose
+// configuration Laravel Cloud did not fully take, so the failed apply leaves
+// nothing behind. attached says whether the follow-up update landed, which
+// attaches the database, cache and WebSocket application the plan names. If
+// the delete fails, the environment is kept in state: with the errors already
+// reported, Terraform marks it tainted, so nothing that depends on it runs in
+// this apply, and the next apply replaces it.
+func (r *EnvironmentResource) rollBackCreate(ctx context.Context, plan EnvironmentResourceModel, attached bool,
+	resp *resource.CreateResponse) {
+	toDetach := plan
+	if !attached {
+		toDetach.DatabaseID = types.StringNull()
+		toDetach.DatabaseSchemaID = types.StringNull()
+		toDetach.CacheID = types.StringNull()
+		toDetach.WebsocketApplicationID = types.StringNull()
+	}
+	warnings, err := deleteEnvironment(ctx, r.client, plan.ID.ValueString(), toDetach)
+	resp.Diagnostics.Append(warnings...)
+	if err == nil {
+		resp.Diagnostics.AddError("Environment deleted again",
+			"Terraform created the environment, but Laravel Cloud did not take all of its configuration, as the "+
+				"other errors say. Terraform deleted the environment again, so nothing in this apply deploys it "+
+				"without that configuration. Fix the cause, then run 'terraform apply' to create it again.")
+		return
+	}
+	resp.Diagnostics.AddError("Environment kept for replacement",
+		"Terraform created the environment, but Laravel Cloud did not take all of its configuration, as the "+
+			"other errors say, and deleting the environment again failed: "+err.Error()+". It is kept in state and "+
+			"marked tainted, so nothing in this apply deploys it, and the next apply deletes it and creates it again.")
+	// The state must hold no unknown value; this is the only one left here.
+	if plan.Running.IsUnknown() {
+		plan.Running = types.BoolValue(environmentRunning(plan.Status.ValueString()))
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
 // The API refuses to attach a database or cache that is creating or updating
@@ -1296,33 +1374,41 @@ func (r *EnvironmentResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 
-	// Detach database, cache and WebSocket application from the environment
-	// before deleting so downstream resources (database schema, cluster,
-	// WebSocket server) can be cleaned up.
-	if !databaseID(state).IsNull() || !state.CacheID.IsNull() || !state.WebsocketApplicationID.IsNull() {
+	warnings, err := deleteEnvironment(ctx, r.client, envID, state)
+	resp.Diagnostics.Append(warnings...)
+	if err != nil {
+		resp.Diagnostics.AddError("Error deleting environment", err.Error())
+	}
+}
+
+// deleteEnvironment deletes an environment that is not its application's
+// default. It first detaches the database, cache and WebSocket application m
+// names, so downstream resources (database schema, cluster, WebSocket server)
+// can be cleaned up. A failed detach is returned as a warning, and the delete
+// is tried anyway.
+func deleteEnvironment(ctx context.Context, c *client.Client, id string, m EnvironmentResourceModel) (diag.Diagnostics, error) {
+	var diags diag.Diagnostics
+	if !databaseID(m).IsNull() || !m.CacheID.IsNull() || !m.WebsocketApplicationID.IsNull() {
 		detach := client.UpdateEnvironmentRequest{}
-		if !databaseID(state).IsNull() {
+		if !databaseID(m).IsNull() {
 			detach.DatabaseSchemaID = client.DetachID()
 		}
-		if !state.CacheID.IsNull() {
+		if !m.CacheID.IsNull() {
 			detach.CacheID = client.DetachID()
 		}
-		if !state.WebsocketApplicationID.IsNull() {
+		if !m.WebsocketApplicationID.IsNull() {
 			detach.WebsocketApplicationID = client.DetachID()
 		}
 		// Best-effort detach, but surface a failure as a warning: the
 		// subsequent delete will fail opaquely if the resources stay attached.
-		if _, err := r.client.UpdateEnvironment(ctx, envID, detach); err != nil {
-			resp.Diagnostics.AddWarning(
+		if _, err := c.UpdateEnvironment(ctx, id, detach); err != nil {
+			diags.AddWarning(
 				"Could not detach environment resources before delete",
 				"Detaching the database and cache from the environment failed, so deleting it may also fail: "+err.Error(),
 			)
 		}
 	}
-
-	if err := r.client.DeleteEnvironment(ctx, envID); err != nil {
-		resp.Diagnostics.AddError("Error deleting environment", err.Error())
-	}
+	return diags, c.DeleteEnvironment(ctx, id)
 }
 
 // isDefaultEnvironment reports whether the environment is its application's

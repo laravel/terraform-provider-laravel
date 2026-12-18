@@ -3,12 +3,12 @@
 page_title: "laravel_cloud_environment Resource - Laravel Cloud"
 subcategory: ""
 description: |-
-  Manages a Laravel Cloud environment.
+  Manages a Laravel Cloud environment. If the application already has an environment with this name, such as the default environment Laravel Cloud creates with an application, Terraform takes it over instead of creating another. Laravel Cloud creates an environment first and sets its vanity domain and other settings in later requests. If it refuses any of them for an environment Terraform created, the apply fails and Terraform deletes the environment again, so nothing in that apply deploys it without them. For an environment Terraform took over, the apply only warns, and the next apply sends what is missing.
 ---
 
 # laravel_cloud_environment (Resource)
 
-Manages a Laravel Cloud environment.
+Manages a Laravel Cloud environment. If the application already has an environment with this name, such as the default environment Laravel Cloud creates with an application, Terraform takes it over instead of creating another. Laravel Cloud creates an environment first and sets its vanity domain and other settings in later requests. If it refuses any of them for an environment Terraform created, the apply fails and Terraform deletes the environment again, so nothing in that apply deploys it without them. For an environment Terraform took over, the apply only warns, and the next apply sends what is missing.
 
 ~> **Beta:** This provider is in beta and may change between releases.
 
