@@ -123,9 +123,12 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"other settings in later requests. If it refuses any of them for an environment Terraform created, the " +
 			"apply fails and Terraform deletes the environment again, so nothing in that apply deploys it without " +
 			"them. For an environment Terraform took over, the apply only warns, and the next apply sends what is " +
-			"missing. With create_before_destroy, replacing an environment does not create a new one: the " +
-			"replacement takes over the existing environment with the same name, as for any environment Terraform " +
-			"takes over, and Terraform then removes the replaced instance from state without deleting the environment.",
+			"missing. Avoid create_before_destroy on this resource. With it, replacing an environment does not " +
+			"create a new one: the replacement takes over the existing environment with the same name, and " +
+			"Terraform then removes the replaced instance from state without deleting the environment. If that " +
+			"apply is interrupted in between, the replaced instance stays in state as a deposed object, and the next " +
+			"apply would delete the environment. Before applying, remove the environment from state with terraform " +
+			"state rm and import it again.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
