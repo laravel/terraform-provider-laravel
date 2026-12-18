@@ -58,7 +58,7 @@ func (r *DeploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"and records the deployment it started. It does not check that the environment's configuration is in " +
 			"place. When laravel_cloud_environment creates the environment in the same apply and Laravel Cloud " +
 			"refuses part of its configuration, that apply fails and the deployment does not run. When it takes over " +
-			"an existing environment, it only warns, and the deployment runs without what is missing.",
+			"the application's default environment, it only warns, and the deployment runs without what is missing.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
