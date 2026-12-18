@@ -9,6 +9,14 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.14.1](https://github.com/laravel/terraform-provider-laravel/compare/v1.14.0...v1.14.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **environment:** delete a new environment again when Laravel Cloud refuses part of its configuration ([#101](https://github.com/laravel/terraform-provider-laravel/issues/101)) ([e1e1e3d](https://github.com/laravel/terraform-provider-laravel/commit/e1e1e3d2e5bf9b51bc94202fd30ceabace476e03))
+* **environment:** don't start an adopted environment whose settings or vanity domain could not be set ([#99](https://github.com/laravel/terraform-provider-laravel/issues/99)) ([b674aef](https://github.com/laravel/terraform-provider-laravel/commit/b674aefc99472975c505da8ac6ce310b875f2893))
+
 ## [1.14.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.13.1...v1.14.0) (2026-12-17)
 
 
