@@ -226,7 +226,10 @@ func TestEnvironmentCreateRollbackDeleteFailsPlan(t *testing.T) {
 // application's default while it is being set up. Laravel Cloud cannot delete
 // a default environment, so the rollback must leave it as it is, with its
 // cache still attached, rather than detach the cache and then fail to delete
-// it. It is kept in state, tainted, and nothing is deployed.
+// it. It is kept in state, tainted, and nothing is deployed. The next apply
+// takes it over, as it does any existing environment with the same name, so
+// what Laravel Cloud still refuses is then only a warning, and the deployment
+// runs: the error says so.
 func TestEnvironmentCreateRollbackDefaultPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	config := providerCfg(baseURL) + `
@@ -271,7 +274,7 @@ resource "laravel_cloud_deployment" "deploy" {
 					f.promoteOnUpdate = true
 				},
 				Config:      config,
-				ExpectError: bothErrors(postDeployIgnoredSummary, "Environment kept for replacement"),
+				ExpectError: bothErrors(postDeployIgnoredSummary, "Default environment kept"),
 			},
 			{
 				PreConfig: func() {
@@ -294,9 +297,12 @@ resource "laravel_cloud_deployment" "deploy" {
 						t.Errorf("%d deployments, want none", n)
 					}
 				},
+				// The next apply takes the default environment over and only
+				// warns about the post-deploy command, which stays ignored, so
+				// the plan after it still shows it.
 				Config:             config,
-				PlanOnly:           true,
 				ExpectNonEmptyPlan: true,
+				Check:              func(*terraform.State) error { return stagingIs(f, 1, 1, nil) },
 			},
 		},
 	})

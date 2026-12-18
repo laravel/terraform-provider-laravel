@@ -1048,7 +1048,9 @@ func notStartedDetail(settingsUnsent, settingsIgnored, vanityUnsent bool) string
 // attaches the database, cache and WebSocket application the plan names. If
 // the environment cannot be deleted, it is kept in state: with the errors
 // already reported, Terraform marks it tainted, so nothing that depends on it
-// runs in this apply, and the next apply replaces it.
+// runs in this apply. The next apply replaces it, unless it has become its
+// application's default environment: then the next apply takes it over, as
+// it does any existing environment with the same name.
 func (r *EnvironmentResource) rollBackCreate(ctx context.Context, plan EnvironmentResourceModel, attached bool,
 	resp *resource.CreateResponse) {
 	toDetach := plan
@@ -1058,6 +1060,19 @@ func (r *EnvironmentResource) rollBackCreate(ctx context.Context, plan Environme
 		toDetach.CacheID = types.StringNull()
 		toDetach.WebsocketApplicationID = types.StringNull()
 	}
+	// keep records the environment in state, which Terraform marks tainted
+	// because of the errors. The state must hold no unknown value, and
+	// running is the only one left here.
+	keep := func(summary, detail string) {
+		resp.Diagnostics.AddError(summary, detail)
+		if plan.Running.IsUnknown() {
+			plan.Running = types.BoolValue(environmentRunning(plan.Status.ValueString()))
+		}
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	}
+	const refused = "Terraform created the environment, but Laravel Cloud did not take all of its configuration, " +
+		"as the other errors say"
+
 	// The environment may have become its application's default since it was
 	// created, and Laravel Cloud cannot delete a default environment. As in
 	// Delete, check before detaching anything, so a default environment keeps
@@ -1068,29 +1083,26 @@ func (r *EnvironmentResource) rollBackCreate(ctx context.Context, plan Environme
 		err = fmt.Errorf("checking whether it is its application's default environment failed, so nothing was "+
 			"changed: %v", err)
 	case isDefault:
-		err = fmt.Errorf("it has become its application's default environment, which Laravel Cloud cannot delete, " +
-			"so nothing was changed")
+		keep("Default environment kept", refused+". Meanwhile it became its application's default environment, "+
+			"which Laravel Cloud cannot delete, so nothing was changed. It is kept in state, marked tainted, so "+
+			"nothing in this apply deploys it. The next apply does not replace it: it takes it over, as it does "+
+			"any existing environment with the same name, and anything Laravel Cloud still refuses is then only "+
+			"a warning.")
+		return
 	default:
 		var warnings diag.Diagnostics
 		warnings, err = deleteEnvironment(ctx, r.client, plan.ID.ValueString(), toDetach)
 		resp.Diagnostics.Append(warnings...)
 	}
-	if err == nil {
-		resp.Diagnostics.AddError("Environment deleted again",
-			"Terraform created the environment, but Laravel Cloud did not take all of its configuration, as the "+
-				"other errors say. Terraform deleted the environment again, so nothing in this apply deploys it "+
-				"without that configuration. Fix the cause, then run 'terraform apply' to create it again.")
+	if err != nil {
+		keep("Environment kept for replacement", refused+", and deleting the environment again failed: "+
+			err.Error()+". It is kept in state and marked tainted, so nothing in this apply deploys it, and the "+
+			"next apply replaces it.")
 		return
 	}
-	resp.Diagnostics.AddError("Environment kept for replacement",
-		"Terraform created the environment, but Laravel Cloud did not take all of its configuration, as the "+
-			"other errors say, and deleting the environment again failed: "+err.Error()+". It is kept in state and "+
-			"marked tainted, so nothing in this apply deploys it, and the next apply replaces it.")
-	// The state must hold no unknown value; this is the only one left here.
-	if plan.Running.IsUnknown() {
-		plan.Running = types.BoolValue(environmentRunning(plan.Status.ValueString()))
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.AddError("Environment deleted again", refused+". Terraform deleted the environment again, "+
+		"so nothing in this apply deploys it without that configuration. Fix the cause, then run 'terraform apply' "+
+		"to create it again.")
 }
 
 // The API refuses to attach a database or cache that is creating or updating
