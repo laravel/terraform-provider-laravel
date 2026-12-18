@@ -221,3 +221,83 @@ func TestEnvironmentCreateRollbackDeleteFailsPlan(t *testing.T) {
 		},
 	})
 }
+
+// TestEnvironmentCreateRollbackDefaultPlan: an environment can become its
+// application's default while it is being set up. Laravel Cloud cannot delete
+// a default environment, so the rollback must leave it as it is, with its
+// cache still attached, rather than detach the cache and then fail to delete
+// it. It is kept in state, tainted, and nothing is deployed.
+func TestEnvironmentCreateRollbackDefaultPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	config := providerCfg(baseURL) + `
+resource "laravel_cloud_application" "app" {
+  name                         = "rollback-app"
+  repository                   = "laravel/laravel"
+  region                       = "us-east-2"
+  source_control_provider_type = "github"
+}
+
+resource "laravel_cloud_cache" "cache" {
+  name                 = "sessions"
+  type                 = "laravel_valkey"
+  region               = "us-east-2"
+  size                 = "250mb"
+  auto_upgrade_enabled = false
+  is_public            = false
+}
+
+resource "laravel_cloud_environment" "staging" {
+  application_id      = laravel_cloud_application.app.id
+  name                = "staging"
+  branch              = "main"
+  cache_id            = laravel_cloud_cache.cache.id
+  post_deploy_command = "php artisan queue:restart"
+}
+
+resource "laravel_cloud_deployment" "deploy" {
+  environment_id = laravel_cloud_environment.staging.id
+}
+`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				// The update attaches the cache and ignores the post-deploy
+				// command, and the environment becomes the default meanwhile.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.promoteOnUpdate = true
+				},
+				Config:      config,
+				ExpectError: bothErrors(postDeployIgnoredSummary, "Environment kept for replacement"),
+			},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.promoteOnUpdate = false
+					var stagingID string
+					for id, e := range f.envs {
+						if e.Attributes.Name == "staging" {
+							stagingID = id
+						}
+					}
+					switch {
+					case stagingID == "":
+						t.Errorf("the default environment was deleted")
+					case f.attachments[stagingID]["cache"] == "":
+						t.Errorf("the rollback detached the cache from the default environment")
+					}
+					if n := len(f.objects["deployment"]); n != 0 {
+						t.Errorf("%d deployments, want none", n)
+					}
+				},
+				Config:             config,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			},
+		},
+	})
+}

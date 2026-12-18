@@ -123,7 +123,8 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"other settings in later requests. If it refuses any of them for an environment Terraform created, the " +
 			"apply fails and Terraform deletes the environment again, so nothing in that apply deploys it without " +
 			"them. For an environment Terraform took over, the apply only warns, and the next apply sends what is " +
-			"missing.",
+			"missing. Don't set create_before_destroy on this resource: when Terraform replaces an environment, the " +
+			"replacement takes over the existing environment with the same name, and Terraform then deletes it.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
@@ -1045,9 +1046,9 @@ func notStartedDetail(settingsUnsent, settingsIgnored, vanityUnsent bool) string
 // configuration Laravel Cloud did not fully take, so the failed apply leaves
 // nothing behind. attached says whether the follow-up update landed, which
 // attaches the database, cache and WebSocket application the plan names. If
-// the delete fails, the environment is kept in state: with the errors already
-// reported, Terraform marks it tainted, so nothing that depends on it runs in
-// this apply, and the next apply replaces it.
+// the environment cannot be deleted, it is kept in state: with the errors
+// already reported, Terraform marks it tainted, so nothing that depends on it
+// runs in this apply, and the next apply replaces it.
 func (r *EnvironmentResource) rollBackCreate(ctx context.Context, plan EnvironmentResourceModel, attached bool,
 	resp *resource.CreateResponse) {
 	toDetach := plan
@@ -1057,8 +1058,23 @@ func (r *EnvironmentResource) rollBackCreate(ctx context.Context, plan Environme
 		toDetach.CacheID = types.StringNull()
 		toDetach.WebsocketApplicationID = types.StringNull()
 	}
-	warnings, err := deleteEnvironment(ctx, r.client, plan.ID.ValueString(), toDetach)
-	resp.Diagnostics.Append(warnings...)
+	// The environment may have become its application's default since it was
+	// created, and Laravel Cloud cannot delete a default environment. As in
+	// Delete, check before detaching anything, so a default environment keeps
+	// its database, cache and WebSocket application.
+	isDefault, _, err := r.isDefaultEnvironment(ctx, plan)
+	switch {
+	case err != nil:
+		err = fmt.Errorf("checking whether it is its application's default environment failed, so nothing was "+
+			"changed: %v", err)
+	case isDefault:
+		err = fmt.Errorf("it has become its application's default environment, which Laravel Cloud cannot delete, " +
+			"so nothing was changed")
+	default:
+		var warnings diag.Diagnostics
+		warnings, err = deleteEnvironment(ctx, r.client, plan.ID.ValueString(), toDetach)
+		resp.Diagnostics.Append(warnings...)
+	}
 	if err == nil {
 		resp.Diagnostics.AddError("Environment deleted again",
 			"Terraform created the environment, but Laravel Cloud did not take all of its configuration, as the "+
@@ -1069,7 +1085,7 @@ func (r *EnvironmentResource) rollBackCreate(ctx context.Context, plan Environme
 	resp.Diagnostics.AddError("Environment kept for replacement",
 		"Terraform created the environment, but Laravel Cloud did not take all of its configuration, as the "+
 			"other errors say, and deleting the environment again failed: "+err.Error()+". It is kept in state and "+
-			"marked tainted, so nothing in this apply deploys it, and the next apply deletes it and creates it again.")
+			"marked tainted, so nothing in this apply deploys it, and the next apply replaces it.")
 	// The state must hold no unknown value; this is the only one left here.
 	if plan.Running.IsUnknown() {
 		plan.Running = types.BoolValue(environmentRunning(plan.Status.ValueString()))

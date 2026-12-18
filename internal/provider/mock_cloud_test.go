@@ -59,6 +59,9 @@ type fakeCloud struct {
 	// and failEnvDeletes for DELETE /environments/{id}.
 	failVanityDomains int
 	failEnvDeletes    int
+	// promoteOnUpdate makes an environment its application's default when an
+	// update to it lands.
+	promoteOnUpdate bool
 	// attachments holds each environment's attached database, cache and
 	// WebSocket application by relationship name, reported only when the GET
 	// asks for them with include, as the API does.
@@ -958,6 +961,15 @@ func (f *fakeCloud) updateEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.envUpdates = append(f.envUpdates, req)
+	if f.promoteOnUpdate {
+		// As if someone made this environment its application's default
+		// while the update ran.
+		if app := f.apps[env.Relationships.Application.RelatedID()]; app != nil {
+			app.Relationships.DefaultEnvironment = client.Relationship{
+				Data: &client.ResourceIdentifier{Type: "environments", ID: env.ID},
+			}
+		}
+	}
 	a := &env.Attributes
 	if req.AwsRoleArn != nil {
 		a.AwsRoleArn.Value = nil
