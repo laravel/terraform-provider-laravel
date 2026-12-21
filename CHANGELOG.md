@@ -9,6 +9,25 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.15.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.14.0...v1.15.0) (2026-12-21)
+
+
+### Features
+
+* **environment:** read back uses_vanity_domain and uses_purge_edge_cache_on_deploy ([#108](https://github.com/laravel/terraform-provider-laravel/issues/108)) ([be8f36e](https://github.com/laravel/terraform-provider-laravel/commit/be8f36e2eaf4f9176497af04b704c8f19e5064ea))
+
+
+### Bug Fixes
+
+* **environment:** delete a new environment again when Laravel Cloud refuses part of its configuration ([#101](https://github.com/laravel/terraform-provider-laravel/issues/101)) ([e1e1e3d](https://github.com/laravel/terraform-provider-laravel/commit/e1e1e3d2e5bf9b51bc94202fd30ceabace476e03))
+* **environment:** don't start an adopted environment whose settings or vanity domain could not be set ([#99](https://github.com/laravel/terraform-provider-laravel/issues/99)) ([b674aef](https://github.com/laravel/terraform-provider-laravel/commit/b674aefc99472975c505da8ac6ce310b875f2893))
+* **environment:** take over only the application's default environment ([#102](https://github.com/laravel/terraform-provider-laravel/issues/102)) ([9e2ccea](https://github.com/laravel/terraform-provider-laravel/commit/9e2cceaf165075fb795425346c65c55f91b3fd2d))
+
+
+### Dependencies
+
+* bump golang.org/x/crypto from 0.60.0 to 0.61.0 ([#106](https://github.com/laravel/terraform-provider-laravel/issues/106)) ([5868cc2](https://github.com/laravel/terraform-provider-laravel/commit/5868cc219ce69225ccd453fcdc9d4b8a3f7d70fa))
+
 ## [1.14.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.13.1...v1.14.0) (2026-12-17)
 
 
