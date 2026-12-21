@@ -6,9 +6,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Keep these in step with .github/workflows/ci.yml.
-GO_VERSION=1.26.12          # go.mod requires go 1.26.0
+GO_VERSION=1.27.5           # go.mod requires go 1.26.0
 TERRAFORM_VERSION=1.17.2    # plan tests need a terraform binary
-GOLANGCI_LINT_VERSION=2.11.3
+GOLANGCI_LINT_VERSION=2.16.0
 
 step() {
 	local name=$1
@@ -28,7 +28,8 @@ arch() {
 }
 
 install_go() {
-	if [[ "$(/usr/local/go/bin/go env GOVERSION 2>/dev/null || true)" == "go$GO_VERSION" ]]; then
+	# Without GOTOOLCHAIN=local, go switches to the toolchain go.mod names and reports that version instead.
+	if [[ "$(GOTOOLCHAIN=local /usr/local/go/bin/go env GOVERSION 2>/dev/null || true)" == "go$GO_VERSION" ]]; then
 		echo "    go $GO_VERSION already installed"
 	else
 		local tmp
