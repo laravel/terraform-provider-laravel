@@ -198,19 +198,15 @@ func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 		}
 		return nil
 	}
-	// Laravel Cloud reports neither uses_vanity_domain nor php_version as
-	// sent, so only the updates that landed before the start can show them.
+	// Laravel Cloud reports php_version only as a major version, not as sent,
+	// so only the updates that landed before the start can show it.
 	unreportedSent := func(_ fakeStart, before []client.UpdateEnvironmentRequest) error {
-		var vanityOff, php bool
 		for _, u := range before {
-			vanityOff = vanityOff || (u.UsesVanityDomain != nil && !*u.UsesVanityDomain)
-			php = php || ptrValue(u.PHPVersion) == "8.4:1"
+			if ptrValue(u.PHPVersion) == "8.4:1" {
+				return nil
+			}
 		}
-		if !vanityOff || !php {
-			return fmt.Errorf("environment started before uses_vanity_domain = false (sent: %t) and "+
-				"php_version = 8.4:1 (sent: %t) were applied", vanityOff, php)
-		}
-		return nil
+		return fmt.Errorf("environment started before php_version = 8.4:1 was applied")
 	}
 
 	robotsTagSet := func(s fakeStart, _ []client.UpdateEnvironmentRequest) error {
@@ -237,8 +233,8 @@ func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 			startedWith:  []startCheck{colorIsRed},
 		},
 		{
-			name:         "settings Laravel Cloud does not report",
-			extra:        "  uses_vanity_domain = false\n  php_version        = \"8.4:1\"\n",
+			name:         "a setting Laravel Cloud does not report",
+			extra:        "  php_version = \"8.4:1\"\n",
 			failSettings: true,
 			startedWith:  []startCheck{unreportedSent},
 		},

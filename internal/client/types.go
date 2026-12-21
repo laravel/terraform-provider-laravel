@@ -134,12 +134,11 @@ type EnvironmentData struct {
 // EnvironmentAttributes mirrors EnvironmentResource.attributes in the public
 // OpenAPI spec. Only fields the API actually returns belong here.
 //
-// A few environment settings -- sleep_timeout, uses_purge_edge_cache_on_deploy
-// and uses_vanity_domain -- are accepted by PATCH but are *write-only*: they
-// appear nowhere in the response. Decoding them here would silently yield the
-// zero value on every read and overwrite the configured value in state,
-// producing a plan that never converges. They are deliberately absent; see
-// mapEnvironmentToState, which leaves the configured values untouched.
+// sleep_timeout is accepted by PATCH but is *write-only*: it appears nowhere
+// in the response. Decoding it here would silently yield the zero value on
+// every read and overwrite the configured value in state, producing a plan
+// that never converges. It is deliberately absent; see mapEnvironmentToState,
+// which leaves the configured value untouched.
 type EnvironmentAttributes struct {
 	Name   string `json:"name"`
 	Slug   string `json:"slug"`
@@ -171,10 +170,14 @@ type EnvironmentAttributes struct {
 	BuildCommand     *string `json:"build_command"`
 	DeployCommand    *string `json:"deploy_command"`
 	// VanityDomain is the read-only vanity domain hostname returned by the
-	// API (empty/null when none). There is no uses_vanity_domain response
-	// flag; presence of a vanity domain is derived from this field.
+	// API (empty/null when none).
 	VanityDomain *string `json:"vanity_domain"`
-	UsesOctane   bool    `json:"uses_octane"`
+	// UsesVanityDomain and UsesPurgeEdgeCacheOnDeploy are pointers so that a
+	// response without them keeps the prior value rather than reading as
+	// false.
+	UsesVanityDomain           *bool `json:"uses_vanity_domain,omitempty"`
+	UsesPurgeEdgeCacheOnDeploy *bool `json:"uses_purge_edge_cache_on_deploy,omitempty"`
+	UsesOctane                 bool  `json:"uses_octane"`
 	// UsesHibernation is whether sleep mode is on. The backend turns it off,
 	// and still answers 200, when sleep_timeout is sent for an instance size
 	// that cannot hibernate. Nil when not reported.
