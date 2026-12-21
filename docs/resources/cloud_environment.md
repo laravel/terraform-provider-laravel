@@ -165,7 +165,7 @@ resource "aws_iam_role" "worker" {
 - `timeout` (Number) Seconds the environment waits for the application to respond before timing out (5-60). Applies on the next deployment. Leave unset to keep the platform default.
 - `uses_deploy_hook` (Boolean)
 - `uses_octane` (Boolean)
-- `uses_purge_edge_cache_on_deploy` (Boolean) Whether a deploy purges the edge cache. Write-only: the API accepts this but never reports it back, so drift cannot be detected.
+- `uses_purge_edge_cache_on_deploy` (Boolean) Whether a deploy purges the edge cache. Leave unset to keep what Laravel Cloud has, which is on for a new environment.
 - `uses_push_to_deploy` (Boolean)
 - `uses_vanity_domain` (Boolean)
 - `vanity_domain` (String) Subdomain label of the environment's vanity domain, such as "my-app" for my-app.laravel.cloud: 3 to 63 lowercase letters, numbers and dashes, not starting or ending with a dash. The full hostname is in vanity_hostname. Leave unset to keep the assigned default. The API allows one change every 30 minutes.

@@ -14,10 +14,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-// TestEnvironmentWriteOnlyAttributesPlan guards the environment attributes the
-// API accepts on PATCH but never returns -- sleep_timeout and
-// uses_purge_edge_cache_on_deploy -- next to color, timeout and
-// shutdown_timeout, which it does return.
+// TestEnvironmentWriteOnlyAttributesPlan guards sleep_timeout, which the API
+// accepts on PATCH but never returns, next to color, timeout,
+// shutdown_timeout and uses_purge_edge_cache_on_deploy, which it does return.
 //
 // Write-only attributes are the classic non-converging-diff trap. When the
 // provider decoded them as response fields they came back as the Go zero value
@@ -68,10 +67,11 @@ func TestEnvironmentWriteOnlyAttributesPlan(t *testing.T) {
 
 // TestEnvironmentWriteOnlyOmittedPlan covers the same attributes when they are
 // NOT set in config. They are Optional+Computed, so Terraform requires them to
-// be known after apply. color, timeout and shutdown_timeout take what the API
-// reports (they used to stay null). The write-only ones have no value
-// to adopt and must resolve to null: a fabricated zero value would be re-sent on
-// every apply and would also read as a change away from the user's intent.
+// be known after apply. color, timeout, shutdown_timeout, uses_vanity_domain
+// and uses_purge_edge_cache_on_deploy take what the API reports (they used to
+// stay null). The write-only sleep_timeout has no value to adopt and must
+// resolve to null: a fabricated zero value would be re-sent on every apply and
+// would also read as a change away from the user's intent.
 func TestEnvironmentWriteOnlyOmittedPlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	config := environmentMinimalConfig(baseURL)
@@ -88,7 +88,8 @@ func TestEnvironmentWriteOnlyOmittedPlan(t *testing.T) {
 					statecheck.ExpectKnownValue(envAddr, tfjsonpath.New("timeout"), knownvalue.Int64Exact(20)),
 					statecheck.ExpectKnownValue(envAddr, tfjsonpath.New("sleep_timeout"), knownvalue.Null()),
 					statecheck.ExpectKnownValue(envAddr, tfjsonpath.New("shutdown_timeout"), knownvalue.Int64Exact(30)),
-					statecheck.ExpectKnownValue(envAddr, tfjsonpath.New("uses_purge_edge_cache_on_deploy"), knownvalue.Null()),
+					statecheck.ExpectKnownValue(envAddr, tfjsonpath.New("uses_purge_edge_cache_on_deploy"), knownvalue.Bool(true)),
+					statecheck.ExpectKnownValue(envAddr, tfjsonpath.New("uses_vanity_domain"), knownvalue.Bool(true)),
 				},
 			},
 			{

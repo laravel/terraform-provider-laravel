@@ -402,8 +402,8 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"uses_purge_edge_cache_on_deploy": schema.BoolAttribute{
 				Optional: true,
 				Computed: true,
-				Description: "Whether a deploy purges the edge cache. Write-only: the API " +
-					"accepts this but never reports it back, so drift cannot be detected.",
+				Description: "Whether a deploy purges the edge cache. Leave unset to keep what Laravel Cloud has, " +
+					"which is on for a new environment.",
 				PlanModifiers: []planmodifier.Bool{
 					boolplanmodifier.UseStateForUnknown(),
 				},
@@ -860,15 +860,15 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	setUnknownStringPtrFromAPI(&plan.Color, env.Attributes.Color)
 	setUnknownInt64PtrFromAPI(&plan.Timeout, env.Attributes.Timeout)
 	setUnknownInt64PtrFromAPI(&plan.ShutdownTimeout, env.Attributes.ShutdownTimeout)
+	setUnknownBoolPtrFromAPI(&plan.UsesVanityDomain, env.Attributes.UsesVanityDomain)
+	setUnknownBoolPtrFromAPI(&plan.UsesPurgeEdgeCacheOnDeploy, env.Attributes.UsesPurgeEdgeCacheOnDeploy)
 	setUnknownSettingsFromAPI(&plan, env)
 	setUnknownDetailsFromAPI(&plan, env)
 
-	// The remaining Optional+Computed attributes are write-only: the API
-	// accepts them on PATCH but never returns them, so there is no value to
-	// adopt. Resolve them to null rather than to a fabricated zero value,
-	// which would then be re-sent on every apply.
-	resolveUnknownBoolToNull(&plan.UsesVanityDomain)
-	resolveUnknownBoolToNull(&plan.UsesPurgeEdgeCacheOnDeploy)
+	// sleep_timeout is write-only: the API accepts it on PATCH but never
+	// returns it, so there is no value to adopt. Resolve it to null rather
+	// than to a fabricated zero value, which would then be re-sent on every
+	// apply.
 	resolveUnknownInt64ToNull(&plan.SleepTimeout)
 
 	// If the user specified values that differ from API defaults, attempt
@@ -1171,6 +1171,18 @@ func setUnknownBoolFromAPI(field *types.Bool, apiVal bool) {
 	}
 }
 
+func setUnknownBoolPtrFromAPI(field *types.Bool, apiVal *bool) {
+	if field.IsUnknown() {
+		*field = types.BoolPointerValue(apiVal)
+	}
+}
+
+// reportsBool reports whether a response carries want, as opposed to another
+// value or none at all.
+func reportsBool(apiVal *bool, want bool) bool {
+	return apiVal != nil && *apiVal == want
+}
+
 func setUnknownInt64PtrFromAPI(field *types.Int64, apiVal *int64) {
 	if field.IsUnknown() {
 		*field = types.Int64PointerValue(apiVal)
@@ -1252,10 +1264,14 @@ func dropUnconfirmedSettings(env *client.EnvironmentData, state *EnvironmentReso
 	state.FilesystemKeys = nil
 	state.PHPVersion = types.StringNull()
 	state.SleepTimeout = types.Int64Null()
-	state.UsesVanityDomain = types.BoolNull()
-	state.UsesPurgeEdgeCacheOnDeploy = types.BoolNull()
 
 	a := env.Attributes
+	if a.UsesVanityDomain == nil {
+		state.UsesVanityDomain = types.BoolNull()
+	}
+	if a.UsesPurgeEdgeCacheOnDeploy == nil {
+		state.UsesPurgeEdgeCacheOnDeploy = types.BoolNull()
+	}
 	if a.Color == nil {
 		state.Color = types.StringNull()
 	}
@@ -1302,6 +1318,23 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	// Laravel Cloud refuses to set the vanity domain while vanity domains are
+	// off. When this update turns them on and changes the vanity domain, as
+	// when it puts both back after someone turned vanity domains off in the
+	// dashboard, turning them on goes first. If a later step fails, the next
+	// refresh reads uses_vanity_domain back, so state catches up.
+	if !plan.VanityDomain.Equal(state.VanityDomain) && plan.UsesVanityDomain.ValueBool() &&
+		!state.UsesVanityDomain.ValueBool() {
+		on := true
+		if _, err := updateEnvironmentWhenReady(ctx, r.client, state.ID.ValueString(),
+			client.UpdateEnvironmentRequest{UsesVanityDomain: &on}); err != nil {
+			resp.Diagnostics.AddError("Error turning vanity domains on", err.Error())
+			return
+		}
+		// Sent already, so the update below does not send it again.
+		state.UsesVanityDomain = types.BoolValue(true)
 	}
 
 	// The vanity domain has its own PUT route and is not part of the
@@ -1891,14 +1924,18 @@ func buildEnvironmentUpdateFromDiff(plan EnvironmentResourceModel, env *client.E
 		req.UsesDeployHook = &v
 		hasUpdates = true
 	}
-	if !plan.UsesVanityDomain.IsNull() && !plan.UsesVanityDomain.IsUnknown() {
-		v := plan.UsesVanityDomain.ValueBool()
-		req.UsesVanityDomain = &v
+	// Each flag is sent only when the response doesn't already report the
+	// configured value: an update that changes nothing could still be refused,
+	// and a refused update deletes a new environment again.
+	if v := plan.UsesVanityDomain; !v.IsNull() && !v.IsUnknown() && !reportsBool(env.Attributes.UsesVanityDomain, v.ValueBool()) {
+		b := v.ValueBool()
+		req.UsesVanityDomain = &b
 		hasUpdates = true
 	}
-	if !plan.UsesPurgeEdgeCacheOnDeploy.IsNull() && !plan.UsesPurgeEdgeCacheOnDeploy.IsUnknown() {
-		v := plan.UsesPurgeEdgeCacheOnDeploy.ValueBool()
-		req.UsesPurgeEdgeCacheOnDeploy = &v
+	if v := plan.UsesPurgeEdgeCacheOnDeploy; !v.IsNull() && !v.IsUnknown() &&
+		!reportsBool(env.Attributes.UsesPurgeEdgeCacheOnDeploy, v.ValueBool()) {
+		b := v.ValueBool()
+		req.UsesPurgeEdgeCacheOnDeploy = &b
 		hasUpdates = true
 	}
 	if addSettingsFromCreateDiff(&req, plan, env) {
@@ -1954,6 +1991,8 @@ func mapEnvironmentToState(env *client.EnvironmentData, state *EnvironmentResour
 	keepStringIfAbsent(&state.Color, env.Attributes.Color)
 	keepInt64IfAbsent(&state.Timeout, env.Attributes.Timeout)
 	keepInt64IfAbsent(&state.ShutdownTimeout, env.Attributes.ShutdownTimeout)
+	keepBoolIfAbsent(&state.UsesVanityDomain, env.Attributes.UsesVanityDomain)
+	keepBoolIfAbsent(&state.UsesPurgeEdgeCacheOnDeploy, env.Attributes.UsesPurgeEdgeCacheOnDeploy)
 	if state.DatabaseID.IsNull() {
 		readAttachment(&state.DatabaseSchemaID, env.Relationships.Database)
 	} else {
@@ -1976,11 +2015,10 @@ func mapEnvironmentToState(env *client.EnvironmentData, state *EnvironmentResour
 	mapSettingsToState(env, state)
 	mapDetailsToState(env, state)
 
-	// sleep_timeout, uses_purge_edge_cache_on_deploy and uses_vanity_domain
-	// are write-only: PATCH accepts them but the response never carries them
-	// back. Writing a zero value here would fight the configuration on every
-	// refresh, so the configured values are left in place and drift on them is
-	// not detectable.
+	// sleep_timeout is write-only: PATCH accepts it but the response never
+	// carries it back. Writing a zero value here would fight the configuration
+	// on every refresh, so the configured value is left in place, and drift on
+	// it is detectable only through hibernation, above.
 }
 
 // readAttachment records the attachment the API reports for one the
@@ -2033,12 +2071,6 @@ func phpVersionFromMajor(major string) types.String {
 func resolveUnknownStringToNull(v *types.String) {
 	if v.IsUnknown() {
 		*v = types.StringNull()
-	}
-}
-
-func resolveUnknownBoolToNull(v *types.Bool) {
-	if v.IsUnknown() {
-		*v = types.BoolNull()
 	}
 }
 

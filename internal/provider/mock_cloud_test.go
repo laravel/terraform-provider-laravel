@@ -72,6 +72,9 @@ type fakeCloud struct {
 	// postDeploy is whether the organization has post-deploy commands. Without
 	// them the API ignores post_deploy_command and never reports it.
 	postDeploy bool
+	// hideUsesFlags leaves uses_vanity_domain and uses_purge_edge_cache_on_deploy
+	// out of environment responses, as the API did before it reported them.
+	hideUsesFlags bool
 	// byoiam is whether the organization has bring your own IAM role, which
 	// an environment's AWS role needs.
 	byoiam bool
@@ -674,6 +677,10 @@ func (f *fakeCloud) listEnvironments(w http.ResponseWriter, r *http.Request) {
 // dedicated cluster in an organization with bring your own IAM role.
 func (f *fakeCloud) environmentView(env *client.EnvironmentData) client.EnvironmentData {
 	view := *env
+	if f.hideUsesFlags {
+		view.Attributes.UsesVanityDomain = nil
+		view.Attributes.UsesPurgeEdgeCacheOnDeploy = nil
+	}
 	view.Attributes.AwsRoleArn = client.ReportedString{}
 	view.Attributes.AwsTrustPolicy = nil
 	if f.byoiam && env.Attributes.ClusterID != nil {
@@ -787,6 +794,9 @@ func (f *fakeCloud) newEnvironment(appID, name, branch string) *client.Environme
 			Color:           ptr("blue"),
 			Timeout:         ptr(int64(20)),
 			ShutdownTimeout: ptr(int64(30)),
+			// Laravel Cloud turns both on for a new environment.
+			UsesVanityDomain:           ptr(true),
+			UsesPurgeEdgeCacheOnDeploy: ptr(true),
 			// A new environment's app instance is the smallest Flex size,
 			// which hibernates.
 			UsesHibernation:   ptr(true),
@@ -869,6 +879,11 @@ func (f *fakeCloud) setVanityDomain(w http.ResponseWriter, r *http.Request) {
 	if f.failVanityDomains > 0 {
 		f.failVanityDomains--
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("server error"))
+		return
+	}
+	// Like the real API, it refuses while vanity domains are off.
+	if u := env.Attributes.UsesVanityDomain; u != nil && !*u {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("This environment does not have vanity domains enabled."))
 		return
 	}
 	// The real API takes one DNS label and reports the full hostname.
@@ -1039,6 +1054,12 @@ func (f *fakeCloud) updateEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UsesPushToDeploy != nil {
 		a.UsesPushToDeploy = *req.UsesPushToDeploy
+	}
+	if req.UsesVanityDomain != nil {
+		a.UsesVanityDomain = ptr(*req.UsesVanityDomain)
+	}
+	if req.UsesPurgeEdgeCacheOnDeploy != nil {
+		a.UsesPurgeEdgeCacheOnDeploy = ptr(*req.UsesPurgeEdgeCacheOnDeploy)
 	}
 	if req.UsesDeployHook != nil {
 		a.UsesDeployHook = *req.UsesDeployHook
