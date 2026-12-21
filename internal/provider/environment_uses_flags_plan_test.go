@@ -156,3 +156,100 @@ func TestEnvironmentUsesFlagsUpgradePlan(t *testing.T) {
 		},
 	})
 }
+
+// TestEnvironmentUsesFlagsVanityBackOnPlan: Laravel Cloud refuses to set the
+// vanity domain while vanity domains are off. When someone turns them off in
+// the dashboard and the vanity domain changes too, the next apply turns them
+// back on before it sets the vanity domain again, instead of failing.
+func TestEnvironmentUsesFlagsVanityBackOnPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	config := environmentSettingsConfig(baseURL, `
+  uses_vanity_domain = true
+  vanity_domain      = "flags-prod"`)
+	want := "flags-prod." + fakeVanityZone
+	vanityIs := func(*terraform.State) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, env := range f.envs {
+			if env.Attributes.Name != "production" {
+				continue
+			}
+			on := env.Attributes.UsesVanityDomain != nil && *env.Attributes.UsesVanityDomain
+			if got := ptrValue(env.Attributes.VanityDomain); !on || got != want {
+				return fmt.Errorf("Laravel Cloud has vanity domains on = %t and vanity domain %q, want true and %q", on, got, want)
+			}
+			return nil
+		}
+		return fmt.Errorf("no environment named production")
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config, Check: vanityIs},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for _, env := range f.envs {
+						if env.Attributes.Name == "production" {
+							env.Attributes.UsesVanityDomain = ptr(false)
+							env.Attributes.VanityDomain = ptr("other." + fakeVanityZone)
+						}
+					}
+				},
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(usesFlagsAddr, plancheck.ResourceActionUpdate),
+				}},
+				Check: vanityIs,
+			},
+			{
+				Config:           config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+		},
+	})
+}
+
+// TestEnvironmentUsesFlagsMatchingNotSentPlan: a new environment has both
+// flags on already, so configuring one on sends nothing for it, and only the
+// one configured off is sent. An update that changes nothing could still be
+// refused, and a refused update deletes a new environment again.
+func TestEnvironmentUsesFlagsMatchingNotSentPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	config := environmentSettingsConfig(baseURL, `
+  uses_vanity_domain              = true
+  uses_purge_edge_cache_on_deploy = false`)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:            config,
+				ConfigStateChecks: usesFlagsInState(knownvalue.Bool(true), knownvalue.Bool(false)),
+				Check: func(*terraform.State) error {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					sentPurge := false
+					for _, body := range f.envUpdateBodies {
+						if _, ok := body["uses_vanity_domain"]; ok {
+							return fmt.Errorf("an update sent uses_vanity_domain, which already matched: %v", body)
+						}
+						if v, ok := body["uses_purge_edge_cache_on_deploy"]; ok && v == false {
+							sentPurge = true
+						}
+					}
+					if !sentPurge {
+						return fmt.Errorf("no update sent uses_purge_edge_cache_on_deploy = false: %v", f.envUpdateBodies)
+					}
+					return nil
+				},
+			},
+			{
+				Config:           config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+		},
+	})
+}

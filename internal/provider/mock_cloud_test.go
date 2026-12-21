@@ -881,6 +881,11 @@ func (f *fakeCloud) setVanityDomain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("server error"))
 		return
 	}
+	// Like the real API, it refuses while vanity domains are off.
+	if u := env.Attributes.UsesVanityDomain; u != nil && !*u {
+		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("This environment does not have vanity domains enabled."))
+		return
+	}
 	// The real API takes one DNS label and reports the full hostname.
 	if !regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`).MatchString(req.Name) || len(req.Name) < 3 {
 		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("the domain must have 63 characters or fewer, contain only lowercase letters, numbers, and dashes"))

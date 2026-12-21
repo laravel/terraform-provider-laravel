@@ -1177,6 +1177,12 @@ func setUnknownBoolPtrFromAPI(field *types.Bool, apiVal *bool) {
 	}
 }
 
+// reportsBool reports whether a response carries want, as opposed to another
+// value or none at all.
+func reportsBool(apiVal *bool, want bool) bool {
+	return apiVal != nil && *apiVal == want
+}
+
 func setUnknownInt64PtrFromAPI(field *types.Int64, apiVal *int64) {
 	if field.IsUnknown() {
 		*field = types.Int64PointerValue(apiVal)
@@ -1312,6 +1318,23 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	// Laravel Cloud refuses to set the vanity domain while vanity domains are
+	// off. When this update turns them on and changes the vanity domain, as
+	// when it puts both back after someone turned vanity domains off in the
+	// dashboard, turning them on goes first. If a later step fails, the next
+	// refresh reads uses_vanity_domain back, so state catches up.
+	if !plan.VanityDomain.Equal(state.VanityDomain) && plan.UsesVanityDomain.ValueBool() &&
+		!state.UsesVanityDomain.ValueBool() {
+		on := true
+		if _, err := updateEnvironmentWhenReady(ctx, r.client, state.ID.ValueString(),
+			client.UpdateEnvironmentRequest{UsesVanityDomain: &on}); err != nil {
+			resp.Diagnostics.AddError("Error turning vanity domains on", err.Error())
+			return
+		}
+		// Sent already, so the update below does not send it again.
+		state.UsesVanityDomain = types.BoolValue(true)
 	}
 
 	// The vanity domain has its own PUT route and is not part of the
@@ -1901,14 +1924,18 @@ func buildEnvironmentUpdateFromDiff(plan EnvironmentResourceModel, env *client.E
 		req.UsesDeployHook = &v
 		hasUpdates = true
 	}
-	if !plan.UsesVanityDomain.IsNull() && !plan.UsesVanityDomain.IsUnknown() {
-		v := plan.UsesVanityDomain.ValueBool()
-		req.UsesVanityDomain = &v
+	// Each flag is sent only when the response doesn't already report the
+	// configured value: an update that changes nothing could still be refused,
+	// and a refused update deletes a new environment again.
+	if v := plan.UsesVanityDomain; !v.IsNull() && !v.IsUnknown() && !reportsBool(env.Attributes.UsesVanityDomain, v.ValueBool()) {
+		b := v.ValueBool()
+		req.UsesVanityDomain = &b
 		hasUpdates = true
 	}
-	if !plan.UsesPurgeEdgeCacheOnDeploy.IsNull() && !plan.UsesPurgeEdgeCacheOnDeploy.IsUnknown() {
-		v := plan.UsesPurgeEdgeCacheOnDeploy.ValueBool()
-		req.UsesPurgeEdgeCacheOnDeploy = &v
+	if v := plan.UsesPurgeEdgeCacheOnDeploy; !v.IsNull() && !v.IsUnknown() &&
+		!reportsBool(env.Attributes.UsesPurgeEdgeCacheOnDeploy, v.ValueBool()) {
+		b := v.ValueBool()
+		req.UsesPurgeEdgeCacheOnDeploy = &b
 		hasUpdates = true
 	}
 	if addSettingsFromCreateDiff(&req, plan, env) {

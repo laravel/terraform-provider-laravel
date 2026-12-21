@@ -11,14 +11,17 @@ import (
 // made when aligning the provider with the API and run fully offline.
 
 func TestEnvironmentAttributes_Unmarshal(t *testing.T) {
-	// The API returns php_major_version (not php_version) and a vanity_domain
-	// string (there is no uses_vanity_domain response flag).
+	// The API returns php_major_version (not php_version), a vanity_domain
+	// string, and the uses_vanity_domain and uses_purge_edge_cache_on_deploy
+	// flags. One flag is true and the other false, so a swapped tag fails.
 	const body = `{
 		"name": "production",
 		"slug": "production",
 		"status": "running",
 		"php_major_version": "8.4",
 		"vanity_domain": "prod-abc.laravel.cloud",
+		"uses_vanity_domain": true,
+		"uses_purge_edge_cache_on_deploy": false,
 		"created_from_automation": true,
 		"uses_octane": true
 	}`
@@ -39,6 +42,12 @@ func TestEnvironmentAttributes_Unmarshal(t *testing.T) {
 	if !attrs.CreatedFromAutomation {
 		t.Error("CreatedFromAutomation = false, want true")
 	}
+	if attrs.UsesVanityDomain == nil || !*attrs.UsesVanityDomain {
+		t.Errorf("UsesVanityDomain = %v, want true", attrs.UsesVanityDomain)
+	}
+	if attrs.UsesPurgeEdgeCacheOnDeploy == nil || *attrs.UsesPurgeEdgeCacheOnDeploy {
+		t.Errorf("UsesPurgeEdgeCacheOnDeploy = %v, want false", attrs.UsesPurgeEdgeCacheOnDeploy)
+	}
 }
 
 func TestEnvironmentAttributes_NoVanityDomain(t *testing.T) {
@@ -48,6 +57,11 @@ func TestEnvironmentAttributes_NoVanityDomain(t *testing.T) {
 	}
 	if attrs.VanityDomain != nil {
 		t.Errorf("VanityDomain = %v, want nil", attrs.VanityDomain)
+	}
+	// A response without the flags leaves them nil, so state keeps its value.
+	if attrs.UsesVanityDomain != nil || attrs.UsesPurgeEdgeCacheOnDeploy != nil {
+		t.Errorf("UsesVanityDomain = %v, UsesPurgeEdgeCacheOnDeploy = %v, want both nil",
+			attrs.UsesVanityDomain, attrs.UsesPurgeEdgeCacheOnDeploy)
 	}
 }
 
