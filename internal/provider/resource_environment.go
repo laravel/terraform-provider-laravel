@@ -117,14 +117,16 @@ func (r *EnvironmentResource) Metadata(_ context.Context, req resource.MetadataR
 
 func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages a Laravel Cloud environment. If the application already has an environment with this " +
-			"name, such as the default environment Laravel Cloud creates with an application, Terraform takes it over " +
-			"instead of creating another. Laravel Cloud creates an environment first and sets its vanity domain and " +
-			"other settings in later requests. If it refuses any of them for an environment Terraform created, the " +
-			"apply fails and Terraform deletes the environment again, so nothing in that apply deploys it without " +
-			"them. For an environment Terraform took over, the apply only warns, and the next apply sends what is " +
-			"missing. Don't set create_before_destroy on this resource: when Terraform replaces an environment, the " +
-			"replacement takes over the existing environment with the same name, and Terraform then deletes it.",
+		Description: "Manages a Laravel Cloud environment. If this is the name of the application's default " +
+			"environment, which Laravel Cloud creates with the application, Terraform takes that environment over " +
+			"instead of creating another. Any other existing environment with this name must be imported: creating " +
+			"one fails. Laravel Cloud creates an environment first and sets its vanity domain and other settings in " +
+			"later requests. If it refuses any of them for an environment Terraform created, the apply fails and " +
+			"Terraform deletes the environment again, so nothing in that apply deploys it without them. For the " +
+			"default environment Terraform took over, the apply only warns, and the next apply sends what is " +
+			"missing. create_before_destroy, whether set on this resource or passed on from a resource that depends " +
+			"on it, cannot replace any environment but the default one: the replacement needs the same name, so its " +
+			"create fails, and Terraform keeps the environment it was replacing.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
@@ -722,9 +724,14 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// this is the value the user actually configured, if any.
 	configuredVanity := plan.VanityDomain
 
-	// Laravel Cloud auto-creates a default environment when an application
-	// is created. Check whether an environment with the requested name
-	// already exists and adopt it instead of creating a duplicate.
+	// Laravel Cloud creates a default environment with every application, so
+	// an environment with the requested name may exist already. Only that
+	// default environment is taken over (adopted) instead of creating another.
+	// Any other environment with the name is refused: taking it over would let
+	// two resource instances share one environment, as a create_before_destroy
+	// replacement does, and destroying the replaced instance, even in a later
+	// apply, would then delete the environment the replacement manages. A
+	// default environment is safe, since Delete never deletes one.
 	var env *client.EnvironmentData
 	adopted := false
 
@@ -745,9 +752,28 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	for i := range existing {
 		if existing[i].Attributes.Name == wantName {
 			env = &existing[i]
-			adopted = true
 			break
 		}
+	}
+	if env != nil {
+		app, err := r.client.GetApplication(ctx, appID)
+		if err != nil {
+			resp.Diagnostics.AddError("Error checking the application's default environment",
+				fmt.Sprintf("An environment named %q already exists, and Terraform takes it over only if it is the "+
+					"application's default environment. Checking that failed, and nothing was changed: %s", wantName, err))
+			return
+		}
+		if app.Relationships.DefaultEnvironment.RelatedID() != env.ID {
+			resp.Diagnostics.AddError("Environment already exists",
+				fmt.Sprintf("An environment named %q (ID %q) already exists in this application. Terraform takes "+
+					"over only the application's default environment, which Laravel Cloud creates with the "+
+					"application. To manage this one, import it with terraform import, using its ID. If Terraform "+
+					"is replacing it with create_before_destroy, set on this resource or on a resource that depends "+
+					"on it, remove that setting: the replacement needs the same name, so it cannot be created first.",
+					wantName, env.ID))
+			return
+		}
+		adopted = true
 	}
 	// If no match was found by name, fall through and create a new one.
 
@@ -782,7 +808,6 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 				"cluster_id on laravel_cloud_application chooses the cluster when the application is created.", wantName, where))
 		return
 	}
-
 	if env == nil {
 		createReq := client.CreateEnvironmentRequest{
 			Name:   wantName,
