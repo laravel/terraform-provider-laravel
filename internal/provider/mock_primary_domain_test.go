@@ -10,7 +10,9 @@ import (
 // registerPrimaryDomainRoutes serves an environment's primary domain. Like the
 // API, it takes only a verified domain of the same environment, and an
 // environment whose primary domain was deleted has none. A write to a missing
-// environment is answered with a 302 to the dashboard.
+// environment is answered with a 302 to the dashboard. The API also refuses a
+// domain that redirects to another domain, which the fake has none of: the
+// redirect attribute is between a domain and its own www., and does not count.
 func (f *fakeCloud) registerPrimaryDomainRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /environments/{id}/primary-domain", func(w http.ResponseWriter, r *http.Request) {
 		domainID, _ := decodeBody(r)["domain_id"].(string)

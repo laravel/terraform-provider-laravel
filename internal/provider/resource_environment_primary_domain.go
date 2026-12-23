@@ -64,8 +64,9 @@ func (r *EnvironmentPrimaryDomainResource) Schema(_ context.Context, _ resource.
 				Required: true,
 				Description: "ID of the domain, a laravel_cloud_domain of the same environment. It must be verified " +
 					"already: set wait_for_verification on the domain to have apply wait for that. A domain that " +
-					"redirects to another domain cannot be primary. Another primary domain set outside Terraform " +
-					"shows in the next plan.",
+					"redirects to another domain cannot be primary, but its own www_redirect can have any value: with " +
+					"root_to_www, the www. address is the one used. Another primary domain set outside Terraform shows " +
+					"in the next plan.",
 			},
 		},
 	}
