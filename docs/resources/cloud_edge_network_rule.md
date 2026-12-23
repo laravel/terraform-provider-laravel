@@ -102,5 +102,5 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 # Edge network rules are imported as "edge_network_id:ruleset:rule_id".
-terraform import laravel_cloud_edge_network_rule.example edgenet-...:firewall:nru-...
+terraform import laravel_cloud_edge_network_rule.block_wp edgenet-...:firewall:nru-...
 ```

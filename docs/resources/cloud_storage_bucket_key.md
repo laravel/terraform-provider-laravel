@@ -93,5 +93,5 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 # Keys are addressed through their bucket, so the import ID is composite.
 # The API never returns access_key_secret again after creation, so an
 # imported key has a null secret in state.
-terraform import laravel_cloud_storage_bucket_key.example "{bucket_id}:{key_id}"
+terraform import laravel_cloud_storage_bucket_key.app "{bucket_id}:{key_id}"
 ```

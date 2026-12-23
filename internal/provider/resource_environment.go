@@ -553,10 +553,6 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"Removing it disconnects Nightwatch. The API never reports it back, so a token changed outside " +
 					"Terraform is not detected. It is stored in Terraform state; with Terraform 1.11 or later, use " +
 					"nightwatch_token_wo instead to keep it out of state.",
-				Validators: []validator.String{
-					stringvalidator.LengthBetween(44, 44),
-					stringvalidator.ConflictsWith(path.MatchRoot("nightwatch_token_wo")),
-				},
 			},
 			"nightwatch_token_wo": schema.StringAttribute{
 				Optional:  true,
@@ -566,10 +562,6 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"sent and never stored in plan or state. Because Terraform cannot see it change, it is sent " +
 					"only on create and when nightwatch_token_wo_version changes; bump the version to rotate it. " +
 					"Removing both disconnects Nightwatch.",
-				Validators: []validator.String{
-					stringvalidator.LengthBetween(44, 44),
-					stringvalidator.AlsoRequires(path.MatchRoot("nightwatch_token_wo_version")),
-				},
 			},
 			"nightwatch_token_wo_version": schema.Int64Attribute{
 				Optional:    true,
@@ -748,6 +740,10 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 		},
 	}
+}
+
+func (r *EnvironmentResource) ConfigValidators(context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{secretValidator{attribute: "nightwatch_token", length: 44}}
 }
 
 func (r *EnvironmentResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {

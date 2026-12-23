@@ -92,5 +92,5 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 # Internal networking is imported by environment ID.
-terraform import laravel_cloud_environment_internal_networking.example env-...
+terraform import laravel_cloud_environment_internal_networking.backend env-...
 ```

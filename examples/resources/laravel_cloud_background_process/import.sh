@@ -1,1 +1,1 @@
-terraform import laravel_cloud_background_process.example "{background_process_id}"
+terraform import laravel_cloud_background_process.worker "{background_process_id}"

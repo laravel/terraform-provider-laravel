@@ -81,5 +81,5 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 # Applications are addressed through their server, so the import ID is composite.
-terraform import laravel_cloud_websocket_application.example "{server_id}:{application_id}"
+terraform import laravel_cloud_websocket_application.chat "{server_id}:{application_id}"
 ```
