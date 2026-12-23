@@ -183,10 +183,10 @@ func (r *DomainResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"dns_records": domainDNSRecordsAttribute("The DNS records that must exist for this domain to verify and " +
 				"serve traffic. Use these to create the records at your DNS provider."),
 			"www_dns_records": domainDNSRecordsAttribute("The DNS records that must exist for the domain's www. subdomain " +
-				"to verify and serve traffic. Null when www_redirect is none."),
+				"to verify and serve traffic. Null when the domain has no www. subdomain."),
 			"wildcard_dns_records": domainDNSRecordsAttribute("The DNS records that must exist for the domain's wildcard " +
-				"subdomain to serve traffic. Its certificate also needs the dcv record in dns_records, when there is one. Null when " +
-				"wildcard_enabled is false."),
+				"subdomain to serve traffic. Its certificate also needs the dcv record in dns_records, when there is one. " +
+				"Null when the domain has no wildcard."),
 			"downtime": schema.BoolAttribute{
 				Computed:    true,
 				Description: "Whether attaching the domain incurs downtime.",

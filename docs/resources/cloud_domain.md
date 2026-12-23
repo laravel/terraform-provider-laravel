@@ -86,8 +86,8 @@ resource "laravel_cloud_domain" "app" {
 - `ssl_status` (String) SSL certificate status.
 - `stage` (String) Verification stage (pre_verification, origin).
 - `type` (String) Domain type (root, www, wildcard).
-- `wildcard_dns_records` (Attributes) The DNS records that must exist for the domain's wildcard subdomain to serve traffic. Its certificate also needs the dcv record in dns_records, when there is one. Null when wildcard_enabled is false. (see [below for nested schema](#nestedatt--wildcard_dns_records))
-- `www_dns_records` (Attributes) The DNS records that must exist for the domain's www. subdomain to verify and serve traffic. Null when www_redirect is none. (see [below for nested schema](#nestedatt--www_dns_records))
+- `wildcard_dns_records` (Attributes) The DNS records that must exist for the domain's wildcard subdomain to serve traffic. Its certificate also needs the dcv record in dns_records, when there is one. Null when the domain has no wildcard. (see [below for nested schema](#nestedatt--wildcard_dns_records))
+- `www_dns_records` (Attributes) The DNS records that must exist for the domain's www. subdomain to verify and serve traffic. Null when the domain has no www. subdomain. (see [below for nested schema](#nestedatt--www_dns_records))
 
 <a id="nestedatt--dns_records"></a>
 ### Nested Schema for `dns_records`
