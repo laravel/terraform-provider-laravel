@@ -229,11 +229,11 @@ func TestEnvironmentBasicAuthWriteOnlyPlan(t *testing.T) {
 	})
 }
 
-// TestEnvironmentBasicAuthConfigErrors: what Laravel Cloud would refuse, or
+// TestEnvironmentBasicAuthConfigErrorsPlan: what Laravel Cloud would refuse, or
 // store differently, fails the plan. The error must not show a password
 // written in the configuration: Terraform prints the line that an error is
 // attached to, and does not redact what a provider's error says.
-func TestEnvironmentBasicAuthConfigErrors(t *testing.T) {
+func TestEnvironmentBasicAuthConfigErrorsPlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	const on, off = "uses_http_basic_auth = true\n", "uses_http_basic_auth = false\n"
 	for _, tc := range []struct{ name, settings, want string }{
