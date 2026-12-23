@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -12,57 +13,66 @@ import (
 )
 
 // ValidateConfig turns the API's rules for HTTP basic authentication into
-// plan-time errors. Terraform validates again during apply, so a value that is
-// unknown here is still checked before anything is sent.
+// plan-time errors. A value that is unknown here may still turn out null, so
+// it counts neither as set nor as missing. Terraform validates again during
+// apply, before anything is sent, so it is still checked.
+//
+// Errors about a password are not attached to its attribute: Terraform would
+// print that line of the configuration, with a password written inline.
 func (r *EnvironmentResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var uses types.Bool
 	var password, passwordWO types.String
+	var version types.Int64
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("uses_http_basic_auth"), &uses)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("http_basic_auth_password"), &password)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("http_basic_auth_password_wo"), &passwordWO)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("http_basic_auth_password_wo_version"), &version)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	validateHTTPBasicAuthPassword("http_basic_auth_password", password, &resp.Diagnostics)
-	validateHTTPBasicAuthPassword("http_basic_auth_password_wo", passwordWO, &resp.Diagnostics)
-
-	if uses.IsUnknown() {
-		return
+	validateHTTPBasicAuthPassword("http_basic_auth_password", password, uses, &resp.Diagnostics)
+	validateHTTPBasicAuthPassword("http_basic_auth_password_wo", passwordWO, uses, &resp.Diagnostics)
+	if isSet(password) && isSet(passwordWO) {
+		resp.Diagnostics.AddError("Two HTTP basic authentication passwords",
+			"Set either http_basic_auth_password or http_basic_auth_password_wo, not both.")
 	}
-	switch hasPassword := !password.IsNull() || !passwordWO.IsNull(); {
-	case uses.ValueBool() && !hasPassword:
+	if isSet(passwordWO) && version.IsNull() {
+		resp.Diagnostics.AddError("Missing http_basic_auth_password_wo_version",
+			"http_basic_auth_password_wo needs http_basic_auth_password_wo_version, which tells Terraform when to send "+
+				"a new password.")
+	}
+	if uses.ValueBool() && password.IsNull() && passwordWO.IsNull() {
 		resp.Diagnostics.AddAttributeError(path.Root("uses_http_basic_auth"),
 			"Missing HTTP basic authentication password",
 			"uses_http_basic_auth = true needs a password: set http_basic_auth_password, or "+
 				"http_basic_auth_password_wo with Terraform 1.11 or later. To leave HTTP basic authentication as it is "+
 				"in Laravel Cloud, remove uses_http_basic_auth.")
-	case !uses.ValueBool() && hasPassword:
-		attribute := "http_basic_auth_password"
-		if password.IsNull() {
-			attribute = "http_basic_auth_password_wo"
-		}
-		resp.Diagnostics.AddAttributeError(path.Root(attribute),
-			"HTTP basic authentication password without uses_http_basic_auth",
-			"Laravel Cloud accepts a password only with uses_http_basic_auth = true. Set it, or remove "+attribute+".")
 	}
 }
 
-// validateHTTPBasicAuthPassword checks what the length validator does not. Its
-// messages leave the password out, which a regular expression validator would
-// print.
-func validateHTTPBasicAuthPassword(attribute string, password types.String, diags *diag.Diagnostics) {
-	const summary = "Invalid HTTP basic authentication password"
+// validateHTTPBasicAuthPassword checks one of the two password attributes. The
+// schema has no validators for them, because those attach their errors to the
+// attribute.
+func validateHTTPBasicAuthPassword(attribute string, password types.String, uses types.Bool, diags *diag.Diagnostics) {
 	if !isSet(password) {
 		return
 	}
+	if !uses.IsUnknown() && !uses.ValueBool() {
+		diags.AddError("HTTP basic authentication password without uses_http_basic_auth",
+			"Laravel Cloud accepts a password only with uses_http_basic_auth = true. Set it, or remove "+attribute+".")
+	}
+	const summary = "Invalid HTTP basic authentication password"
+	if n := utf8.RuneCountInString(password.ValueString()); n < 5 || n > 32 {
+		diags.AddError(summary, attribute+" must have 5 to 32 characters.")
+	}
 	if strings.Contains(password.ValueString(), ":") {
-		diags.AddAttributeError(path.Root(attribute), summary, "The password cannot contain a colon (:).")
+		diags.AddError(summary, attribute+" cannot contain a colon (:).")
 	}
 	if strings.TrimSpace(password.ValueString()) != password.ValueString() {
-		diags.AddAttributeError(path.Root(attribute), summary,
-			"The password cannot start or end with whitespace, which Laravel Cloud removes, so visitors could not sign "+
-				"in with the configured password. A password read from a file often ends with a newline: use trimspace().")
+		diags.AddError(summary, attribute+" cannot start or end with whitespace, which Laravel Cloud removes, so "+
+			"visitors could not sign in with the configured password. A password read from a file often ends with a "+
+			"newline: use trimspace().")
 	}
 }
 

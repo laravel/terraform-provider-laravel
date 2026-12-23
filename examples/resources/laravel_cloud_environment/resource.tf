@@ -59,6 +59,7 @@ resource "laravel_cloud_environment" "production" {
 variable "staging_password" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 # A staging environment that deploys the develop branch, asks search engines
@@ -75,9 +76,10 @@ resource "laravel_cloud_environment" "staging" {
 
   response_headers_robots_tag = "noindex, nofollow"
 
-  # Terraform 1.11 or later: the password is sent but never stored in state.
-  # Bump the version to send a new one. Earlier versions can use
-  # http_basic_auth_password, which is kept in state.
+  # Terraform 1.11 or later: the password is sent but never stored in state,
+  # and the ephemeral variable keeps it out of saved plans. Bump the version to
+  # send a new one. Earlier versions can use http_basic_auth_password, which is
+  # kept in state.
   uses_http_basic_auth                = true
   http_basic_auth_password_wo         = var.staging_password
   http_basic_auth_password_wo_version = 1

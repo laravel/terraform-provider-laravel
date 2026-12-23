@@ -608,10 +608,6 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"Terraform is not detected, and the first apply after an import sends it again. It is stored in " +
 					"Terraform state; with Terraform 1.11 or later, use http_basic_auth_password_wo instead to keep " +
 					"it out of state.",
-				Validators: []validator.String{
-					stringvalidator.UTF8LengthBetween(5, 32),
-					stringvalidator.ConflictsWith(path.MatchRoot("http_basic_auth_password_wo")),
-				},
 			},
 			"http_basic_auth_password_wo": schema.StringAttribute{
 				Optional:  true,
@@ -621,10 +617,6 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"is sent and never stored in plan or state. Because Terraform cannot see it change, it is sent " +
 					"only when HTTP basic authentication is turned on and when http_basic_auth_password_wo_version " +
 					"changes; bump the version to change the password.",
-				Validators: []validator.String{
-					stringvalidator.UTF8LengthBetween(5, 32),
-					stringvalidator.AlsoRequires(path.MatchRoot("http_basic_auth_password_wo_version")),
-				},
 			},
 			"http_basic_auth_password_wo_version": schema.Int64Attribute{
 				Optional: true,
@@ -1036,6 +1028,19 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 				ignoredSetting("sleep_timeout", hibernationRefusedSummary, hibernationRefusedDetail)
 			}
 		}
+		// Taking over the environment fails when it did not get the password:
+		// a warning would let a laravel_cloud_deployment in this apply put it
+		// online without one, and the next apply would send the password
+		// without deploying again. Without state, nothing that depends on the
+		// environment runs, and the next apply takes it over again.
+		if err != nil && adopted && patchReq.HTTPBasicAuthPassword != nil {
+			resp.Diagnostics.AddError("Could not set up HTTP basic authentication",
+				fmt.Sprintf("Terraform was taking over the application's default environment %q, but updating its "+
+					"settings failed, so it does not have the configured password: %s. The environment was kept, and "+
+					"nothing that depends on it was applied. Run 'terraform apply' again to retry, or remove the "+
+					"password and uses_http_basic_auth to take it over as it is.", wantName, err))
+			return
+		}
 		if err != nil {
 			settingsUnsent = true
 			// PATCH failed (e.g. dev server returns HTML). On an adopted
@@ -1333,11 +1338,10 @@ const (
 // the settings sent after create are unconfirmed, so each one that is
 // configured shows in the next plan, and Update sends it before it starts the
 // environment. One that is not configured is null already, as Create left it.
+// The HTTP basic auth password is not among them: without it, Create fails.
 func dropUnconfirmedSettings(env *client.EnvironmentData, state *EnvironmentResourceModel) {
 	state.NightwatchToken = types.StringNull()
 	state.NightwatchTokenWOVersion = types.Int64Null()
-	state.HTTPBasicAuthPassword = types.StringNull()
-	state.HTTPBasicAuthPasswordWOVersion = types.Int64Null()
 	if !env.Relationships.BucketKeys.Reported() {
 		state.FilesystemKeys = nil
 	}
@@ -1483,8 +1487,19 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.AddError("Error updating environment", err.Error())
 		return
 	}
-	// Prior state is kept, so the next refresh records what the API did and
-	// the next plan offers the same change again.
+	// Laravel Cloud has the update, whatever fails below. No refresh can read
+	// these settings back, so record them now: state would keep the former
+	// value, and configuring that one again would plan nothing.
+	state.NightwatchToken, state.NightwatchTokenWOVersion = plan.NightwatchToken, plan.NightwatchTokenWOVersion
+	state.HTTPBasicAuthPassword = plan.HTTPBasicAuthPassword
+	state.HTTPBasicAuthPasswordWOVersion = plan.HTTPBasicAuthPasswordWOVersion
+	state.PHPVersion = plan.PHPVersion
+	if !hibernationOff(updated) {
+		state.SleepTimeout = plan.SleepTimeout
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	// The rest of the prior state is kept, so the next refresh records what the
+	// API did and the next plan offers the same change again.
 	if updateReq.SleepTimeout != nil && hibernationOff(updated) {
 		resp.Diagnostics.AddAttributeError(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
 		return
