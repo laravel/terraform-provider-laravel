@@ -167,6 +167,54 @@ func TestDomainAttributes_DNSRecordsAreObjects(t *testing.T) {
 	}
 }
 
+func TestDomainAttributes_Verified(t *testing.T) {
+	const verified = `"hostname_status":"verified","ssl_status":"verified","origin_status":"verified"`
+	const pending = `"hostname_status":"verified","ssl_status":"pending","origin_status":"pending"`
+	for name, tc := range map[string]struct {
+		body           string
+		root, everyone bool
+	}{
+		"alone":            {`{` + verified + `,"www":null,"wildcard":null}`, true, true},
+		"pending":          {`{` + pending + `}`, false, false},
+		"www pending":      {`{` + verified + `,"www":{` + pending + `}}`, true, false},
+		"wildcard pending": {`{` + verified + `,"www":{` + verified + `},"wildcard":{` + pending + `}}`, true, false},
+		"all verified":     {`{` + verified + `,"www":{` + verified + `},"wildcard":{` + verified + `}}`, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var attrs DomainAttributes
+			if err := json.Unmarshal([]byte(tc.body), &attrs); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if got := attrs.RootVerified(); got != tc.root {
+				t.Errorf("RootVerified() = %t, want %t", got, tc.root)
+			}
+			if got := attrs.Verified(); got != tc.everyone {
+				t.Errorf("Verified() = %t, want %t", got, tc.everyone)
+			}
+		})
+	}
+}
+
+// The API keeps the settings an update leaves out, so each must be left out
+// unless it is meant, and only an explicit null removes the redirect.
+func TestUpdateDomainRequest_OmitsWhatIsUnset(t *testing.T) {
+	off := false
+	for want, req := range map[string]UpdateDomainRequest{
+		`{}`:                                  {},
+		`{"verification_method":"real_time"}`: {VerificationMethod: "real_time"},
+		`{"www_redirect":"root_to_www"}`:      {WWWRedirect: &NullableString{Value: "root_to_www"}},
+		`{"www_redirect":null,"wildcard_enabled":false}`: {WWWRedirect: &NullableString{Null: true}, WildcardEnabled: &off},
+	} {
+		got, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
+}
+
 func TestOrganizationAttributes_Slug(t *testing.T) {
 	var attrs OrganizationAttributes
 	if err := json.Unmarshal([]byte(`{"name":"Acme","slug":"acme"}`), &attrs); err != nil {

@@ -472,6 +472,13 @@ func IsForbidden(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden
 }
 
+// IsUnprocessable returns true if the error is a 422: the API refused the
+// request as it stands, and says why in the message.
+func IsUnprocessable(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity
+}
+
 // IsBusy returns true if the API refused the request because the resource, or
 // the database cluster it belongs to, has another operation in progress -- a
 // cluster that is still being created counts. The same request succeeds once

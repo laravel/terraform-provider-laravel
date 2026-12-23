@@ -54,7 +54,10 @@ func waitForDomainVerification(ctx context.Context, c *client.Client, id string,
 	if !errors.Is(err, errDomainNotVerified) {
 		detail = fmt.Sprintf("Waiting for domain %s to verify stopped: %s", id, err)
 	}
-	diags.AddWarning("Domain not verified", detail+". Create the records in dns_records at your DNS provider; "+
-		"Laravel Cloud keeps checking them. The statuses in state are the last ones Laravel Cloud reported.")
+	detail += ". Create the records in dns_records at your DNS provider; Laravel Cloud keeps checking them. "
+	if domain != nil && (domain.Attributes.WWW != nil || domain.Attributes.Wildcard != nil) {
+		detail += "The records of its www. or wildcard subdomain are in the Laravel Cloud dashboard. "
+	}
+	diags.AddWarning("Domain not verified", detail+"The statuses in state are the last ones Laravel Cloud reported.")
 	return domain
 }

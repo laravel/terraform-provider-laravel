@@ -570,9 +570,11 @@ type DomainAttributes struct {
 	// workflow from Terraform.
 	DNSRecords DomainDNSRecords `json:"dns_records"`
 	// WWW is the www. subdomain Cloud attaches alongside a root domain that
-	// redirects to or from it, or nil when there is none. It has to verify
-	// too before the domain counts as verified.
+	// redirects to or from it, and Wildcard the *. subdomain; each is nil when
+	// there is none. They have to verify too before the domain counts as
+	// verified.
 	WWW       *DomainHostStatus `json:"www"`
+	Wildcard  *DomainHostStatus `json:"wildcard"`
 	CreatedAt *string           `json:"created_at"`
 }
 
@@ -589,11 +591,16 @@ func (h DomainHostStatus) Verified() bool {
 	return h.HostnameStatus == "verified" && h.SSLStatus == "verified" && h.OriginStatus == "verified"
 }
 
-// Verified reports whether the domain is verified, as Cloud decides it: the
-// root hostname and, when there is one, its www. subdomain.
+// RootVerified reports whether the domain itself is verified, leaving out its
+// www. and wildcard subdomains.
+func (a DomainAttributes) RootVerified() bool {
+	return DomainHostStatus{HostnameStatus: a.HostnameStatus, SSLStatus: a.SSLStatus, OriginStatus: a.OriginStatus}.Verified()
+}
+
+// Verified reports whether the domain and, when it has them, its www. and
+// wildcard subdomains are verified.
 func (a DomainAttributes) Verified() bool {
-	root := DomainHostStatus{HostnameStatus: a.HostnameStatus, SSLStatus: a.SSLStatus, OriginStatus: a.OriginStatus}
-	return root.Verified() && (a.WWW == nil || a.WWW.Verified())
+	return a.RootVerified() && (a.WWW == nil || a.WWW.Verified()) && (a.Wildcard == nil || a.Wildcard.Verified())
 }
 
 // DomainDNSRecords is the dns_records object on a domain.
@@ -633,11 +640,13 @@ type CreateDomainRequest struct {
 	AllowDowntime      *bool   `json:"allow_downtime,omitempty"`
 }
 
-// UpdateDomainRequest is the entire PATCH /domains/{domain} body: the API
-// accepts verification_method and nothing else, and it is required. Every other
-// domain setting is create-only, which is why they force replacement.
+// UpdateDomainRequest is the entire PATCH /domains/{domain} body. The API keeps
+// the settings it leaves out and refuses an empty one. A null www_redirect
+// removes the www. subdomain. Every other domain setting is create-only.
 type UpdateDomainRequest struct {
-	VerificationMethod string `json:"verification_method"`
+	VerificationMethod string          `json:"verification_method,omitempty"`
+	WWWRedirect        *NullableString `json:"www_redirect,omitempty"`
+	WildcardEnabled    *bool           `json:"wildcard_enabled,omitempty"`
 }
 
 // ---------------------------------------------------------------------

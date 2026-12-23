@@ -333,45 +333,11 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 			collectionPattern: "/environments/{eid}/domains", itemPattern: "/domains/{id}",
 			patch: true, del: true,
 			relationshipName: "environment", relationshipType: "environments",
-			// A domain verifies on the third check; see POST /domains/{id}/verify.
-			afterCreate: func(f *fakeCloud, id string) { f.busy[id] = 2 },
-			seed: func(body map[string]any, _ string) map[string]any {
-				a := cloneMap(body)
-				// The request sends www_redirect; the API echoes it as `redirect`.
-				if v, ok := body["www_redirect"]; ok {
-					a["redirect"] = v
-				}
-				a["type"] = "root"
-				a["stage"] = "pre_verification"
-				a["hostname_status"] = "pending"
-				a["ssl_status"] = "pending"
-				a["origin_status"] = "pending"
-				a["action_required"] = "add_txt_records"
-				// dns_records is required in the response and is how an
-				// operator learns which records to create.
-				a["dns_records"] = map[string]any{
-					"ssl": []any{
-						map[string]any{
-							"type":  "TXT",
-							"name":  "_acme-challenge.example.com",
-							"value": "dcv-token",
-						},
-					},
-					"pre_verification": map[string]any{
-						"type":  "TXT",
-						"name":  "_cf-custom-hostname.example.com",
-						"value": "verify-token",
-					},
-					"origin": nil,
-					"origin_cname": map[string]any{
-						"type":  "CNAME",
-						"name":  "example.com",
-						"value": "origin.example.net",
-					},
-					"dcv": nil,
-				}
-				return a
-			},
+			// A domain verifies on the third check; see checkDomain.
+			afterCreate:   func(f *fakeCloud, id string) { f.busy[id] = 2 },
+			seed:          seedDomain,
+			validatePatch: validateDomainPatch,
+			patchFn:       patchDomain,
 		},
 		{
 			typeName: "deployment", idPrefix: "deploy", parentWildcard: "eid",
@@ -674,31 +640,11 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 		return ""
 	}))
 
-	// Checking a domain's DNS records. Every domain verifies on its third
-	// check, except one named never.*, whose records are never created.
-	var domainSpec crudSpec
 	for _, s := range specs {
 		if s.typeName == "domain" {
-			domainSpec = s
+			mux.HandleFunc("POST /domains/{id}/verify", f.checkDomain(s))
 		}
 	}
-	mux.HandleFunc("POST /domains/{id}/verify", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		id := r.PathValue("id")
-		attrs, ok := f.objects["domain"][id]
-		if !ok {
-			writeError(w, http.StatusNotFound, fmt.Errorf("domain not found"))
-			return
-		}
-		if f.busy[id] > 0 {
-			f.busy[id]--
-		} else if name, _ := attrs["name"].(string); !strings.HasPrefix(name, "never.") {
-			attrs["stage"], attrs["action_required"] = "origin", nil
-			attrs["hostname_status"], attrs["ssl_status"], attrs["origin_status"] = "verified", "verified", "verified"
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": f.dataWithParent(domainSpec, id, attrs)})
-	})
 
 	// -------- bespoke endpoints --------
 
