@@ -102,5 +102,5 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 ```shell
 # DNS records are imported as "domain_id:record_id". The imported name is
 # relative to the domain, or @ for the domain itself.
-terraform import laravel_cloud_dns_record.example orgdom-...:dnsrec-...
+terraform import laravel_cloud_dns_record.mail orgdom-...:dnsrec-...
 ```

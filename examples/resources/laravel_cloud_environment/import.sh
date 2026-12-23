@@ -1,1 +1,1 @@
-terraform import laravel_cloud_environment.example "{environment_id}"
+terraform import laravel_cloud_environment.production "{environment_id}"

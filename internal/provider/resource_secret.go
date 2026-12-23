@@ -80,9 +80,6 @@ func (r *SecretResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 					"with Terraform 1.11 or later, use value_wo instead to keep it out of state. Exactly one of " +
 					"value and value_wo is required. The API never returns it, so a value changed outside " +
 					"Terraform is not detected, and the first apply after an import writes the configured value.",
-				Validators: []validator.String{
-					stringvalidator.ExactlyOneOf(path.MatchRoot("value_wo")),
-				},
 			},
 			"value_wo": schema.StringAttribute{
 				Optional:  true,
@@ -91,9 +88,6 @@ func (r *SecretResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Description: "The secret's value as a write-only argument (Terraform 1.11 or later): it is sent " +
 					"and never stored in plan or state. Because Terraform cannot see it change, it is sent " +
 					"only on create and when value_wo_version changes; bump the version to rotate the value.",
-				Validators: []validator.String{
-					stringvalidator.AlsoRequires(path.MatchRoot("value_wo_version")),
-				},
 			},
 			"value_wo_version": schema.Int64Attribute{
 				Optional:    true,
@@ -120,6 +114,10 @@ func (r *SecretResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			},
 		},
 	}
+}
+
+func (r *SecretResource) ConfigValidators(context.Context) []resource.ConfigValidator {
+	return []resource.ConfigValidator{secretValidator{attribute: "value", required: true}}
 }
 
 func (r *SecretResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -259,8 +257,7 @@ func secretValue(ctx context.Context, config tfsdk.Config, plan SecretResourceMo
 		return "", d
 	}
 	if wo.IsNull() || wo.IsUnknown() {
-		d.AddAttributeError(path.Root("value_wo"), "Missing secret value",
-			"Set value, or value_wo with value_wo_version.")
+		d.AddError("Missing secret value", "Set value, or value_wo with value_wo_version.")
 	}
 	return wo.ValueString(), d
 }

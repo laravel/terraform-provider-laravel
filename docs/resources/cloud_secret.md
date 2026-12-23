@@ -18,6 +18,7 @@ Manages an organization secret. The value is encrypted to the organization's pub
 variable "stripe_secret" {
   type      = string
   sensitive = true
+  ephemeral = true
 }
 
 variable "mailgun_secret" {
@@ -25,8 +26,9 @@ variable "mailgun_secret" {
   sensitive = true
 }
 
-# Terraform 1.11 or later: the value is sent but never stored in state.
-# Bump value_wo_version to send a new value.
+# Terraform 1.11 or later: the value is sent but never stored in state, and
+# the ephemeral variable keeps it out of saved plans. Bump value_wo_version to
+# send a new value.
 resource "laravel_cloud_secret" "stripe" {
   key              = "STRIPE_SECRET"
   value_wo         = var.stripe_secret

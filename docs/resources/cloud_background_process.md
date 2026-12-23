@@ -95,5 +95,5 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-terraform import laravel_cloud_background_process.example "{background_process_id}"
+terraform import laravel_cloud_background_process.worker "{background_process_id}"
 ```
