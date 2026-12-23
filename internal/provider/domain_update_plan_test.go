@@ -68,60 +68,6 @@ func TestDomainDNSRecordsPlan(t *testing.T) {
 	})
 }
 
-// TestDomainCreateOnlyAttributesForceReplacePlan pins the update surface.
-//
-// PATCH /domains/{domain} accepts verification_method and nothing else, so
-// www_redirect, wildcard_enabled, allow_downtime and cloudflare_strategy are
-// create-only. They previously had no RequiresReplace, which meant changing one
-// produced a plan that "succeeded", wrote the new value to state, and left the
-// live domain untouched. Each must now force replacement instead.
-func TestDomainCreateOnlyAttributesForceReplacePlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
-
-	const addr = "laravel_cloud_domain.site"
-
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{
-				Config: domainConfig(baseURL, `www_redirect = "root_to_www"`),
-			},
-			{
-				Config: domainConfig(baseURL, `www_redirect = "www_to_root"`),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(addr, plancheck.ResourceActionDestroyBeforeCreate),
-					},
-				},
-			},
-		},
-	})
-}
-
-// TestDomainUpdateWithoutVerificationMethodPlan covers the 422 path. The PATCH
-// body requires verification_method; the provider used to send it
-// unconditionally, so an update on a domain that never set one posted an empty
-// string and the API rejected it. With no verification method configured there
-// is nothing an update can do, so no request should be made at all.
-func TestDomainUpdateWithoutVerificationMethodPlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
-
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{
-				Config: domainConfigNamed(baseURL, "first.example.com", ""),
-			},
-			{
-				// name is create-only, so this is a replace rather than an
-				// in-place update; the point is that it completes cleanly
-				// without a verification_method in play.
-				Config: domainConfigNamed(baseURL, "second.example.com", ""),
-			},
-		},
-	})
-}
-
 func domainConfig(baseURL, extra string) string {
 	return domainConfigNamed(baseURL, "example.com", extra)
 }

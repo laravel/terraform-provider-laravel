@@ -66,9 +66,9 @@ resource "laravel_cloud_domain" "app" {
 - `cloudflare_strategy` (String) Cloudflare integration strategy (none, dns, dns_proxy). Create-time only; changing this forces a new domain.
 - `verification_method` (String) Verification method (pre_verification, real_time). Changing it updates the domain in place.
 - `verification_timeout` (Number) Minutes to wait for the domain to verify when wait_for_verification is true. Defaults to 30.
-- `wait_for_verification` (Boolean) Whether apply waits for the domain to verify, asking Laravel Cloud to check its DNS records once a minute, for up to verification_timeout minutes. Create the records in dns_records first, for example from a previous apply. A domain that does not verify in time is kept, with a warning. Setting it on an existing domain waits on the next apply.
-- `wildcard_enabled` (Boolean) Enable wildcard subdomain. Create-time only; changing this forces a new domain.
-- `www_redirect` (String) WWW redirect (root_to_www, www_to_root). Create-time only: the API's update endpoint accepts verification_method and nothing else, so changing this forces a new domain.
+- `wait_for_verification` (Boolean) Whether apply waits for the domain to verify, asking Laravel Cloud to check its DNS records once a minute, for up to verification_timeout minutes. Create the records in dns_records first, for example from a previous apply. A domain that does not verify in time is kept, with a warning. Setting it on an existing domain waits on the next apply, and so does changing www_redirect or wildcard_enabled while it is set.
+- `wildcard_enabled` (Boolean) Enable wildcard subdomain. Set it to false to remove the wildcard; leaving it out keeps the domain's current setting. Changing it updates a verified domain in place, and forces a new domain while the domain is not verified. Laravel Cloud removes a wildcard added to a verified domain if it doesn't verify within 12 hours.
+- `www_redirect` (String) WWW redirect (none, root_to_www, www_to_root). Either redirect adds a www. subdomain. Set it to none to remove that subdomain; leaving it out keeps the domain's current setting. Changing it updates a verified domain in place, and forces a new domain while the domain is not verified. Laravel Cloud removes a www. subdomain added to a verified domain if it doesn't verify within 12 hours.
 
 ### Read-Only
 

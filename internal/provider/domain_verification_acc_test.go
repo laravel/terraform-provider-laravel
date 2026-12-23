@@ -13,7 +13,9 @@ import (
 // wait_for_verification asks Cloud to check the domain's records once
 // a minute until it verifies. Nothing creates this domain's records, so it
 // cannot verify: the apply waits out verification_timeout, keeps the domain
-// with its pending statuses, and the next plan is empty.
+// with its pending statuses, and the next plan is empty. An import then reads
+// www_redirect and wildcard_enabled back, and verification_method, which an
+// unverified domain can change too, updates it in place.
 func TestAccDomain_waitForVerification(t *testing.T) {
 	name := testAccName()
 	// Cloud answers a domain under example.com with a 302 instead of creating
@@ -28,7 +30,7 @@ func TestAccDomain_waitForVerification(t *testing.T) {
 		Steps: []resource.TestStep{
 			{
 				PreConfig: func() { started = time.Now() },
-				Config:    testAccDomainWaitConfig(name, zone),
+				Config:    testAccDomainWaitConfig(name, zone, ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(addr, "hostname_status", "pending"),
 					resource.TestCheckResourceAttrSet(addr, "action_required"),
@@ -42,14 +44,96 @@ func TestAccDomain_waitForVerification(t *testing.T) {
 				),
 			},
 			{
-				Config:           testAccDomainWaitConfig(name, zone),
+				Config:           testAccDomainWaitConfig(name, zone, ""),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"wait_for_verification", "verification_timeout", "last_verified_at"},
+			},
+			{
+				Config:           testAccDomainWaitConfig(name, zone, `verification_method = "pre_verification"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate)}},
+				Check:            resource.TestCheckResourceAttr(addr, "downtime", "false"),
 			},
 		},
 	})
 }
 
-func testAccDomainWaitConfig(name, zone string) string {
+// A domain that verifies, with its A record made from dns_records, gains a
+// wildcard in place and stays verified. The wildcard's own records are never
+// made, so it stays pending, and the test can't change the domain again:
+// Laravel Cloud refuses that until the wildcard verifies.
+func TestAccDomain_wildcardInPlace(t *testing.T) {
+	name := testAccName()
+	zone := testAccFixture(t, "LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN")
+	const addr = "laravel_cloud_domain.test"
+	config := func(settings string) string {
+		return testAccDomainConfig(name, zone, settings) + fmt.Sprintf(`
+data "laravel_cloud_organization_domains" "test" {
+  name = %[1]q
+}
+
+resource "laravel_cloud_dns_record" "test" {
+  domain_id = one([for d in data.laravel_cloud_organization_domains.test.domains : d.id if d.name == %[1]q])
+  type      = "A"
+  name      = %[2]q
+  value     = laravel_cloud_domain.test.dns_records.origin.value
+}
+`, zone, name)
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config(""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "wildcard_enabled", "false"),
+					resource.TestCheckResourceAttr(addr, "www_redirect", "none"),
+				),
+			},
+			{
+				Config: config(`
+  wait_for_verification = true
+  verification_timeout  = 15`),
+				Check: testAccCheckDomainVerified(addr),
+			},
+			{
+				Config: config("wildcard_enabled = true"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+				}},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					testAccCheckDomainVerified(addr),
+					resource.TestCheckResourceAttr(addr, "wildcard_enabled", "true"),
+				),
+			},
+		},
+	})
+}
+
+func testAccCheckDomainVerified(addr string) resource.TestCheckFunc {
+	return resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr(addr, "hostname_status", "verified"),
+		resource.TestCheckResourceAttr(addr, "ssl_status", "verified"),
+		resource.TestCheckResourceAttr(addr, "origin_status", "verified"),
+	)
+}
+
+func testAccDomainWaitConfig(name, zone, extra string) string {
+	return testAccDomainConfig(name, zone, `
+  wait_for_verification = true
+  verification_timeout  = 1
+  www_redirect          = "www_to_root"
+  wildcard_enabled      = true
+  `+extra)
+}
+
+func testAccDomainConfig(name, zone, extra string) string {
 	return fmt.Sprintf(`
 resource "laravel_cloud_application" "test" {
   name       = %[1]q
@@ -68,8 +152,7 @@ resource "laravel_cloud_environment" "test" {
 resource "laravel_cloud_domain" "test" {
   environment_id        = laravel_cloud_environment.test.id
   name                  = "%[1]s.%[4]s"
-  wait_for_verification = true
-  verification_timeout  = 1
+  %[5]s
 }
-`, name, testAccRepository(), testAccBranch(), zone)
+`, name, testAccRepository(), testAccBranch(), zone, extra)
 }

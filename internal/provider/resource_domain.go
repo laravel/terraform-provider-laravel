@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
@@ -105,19 +106,41 @@ func (r *DomainResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			},
 			"www_redirect": schema.StringAttribute{
 				Optional: true,
-				Description: "WWW redirect (root_to_www, www_to_root). Create-time only: " +
-					"the API's update endpoint accepts verification_method and nothing else, " +
-					"so changing this forces a new domain.",
+				Computed: true,
+				Description: "WWW redirect (none, root_to_www, www_to_root). Either redirect adds a www. subdomain. Set it " +
+					"to none to remove that subdomain; leaving it out keeps the domain's current setting. Changing it " +
+					"updates a verified domain in place, and forces a new domain while the domain is not verified. " +
+					"Laravel Cloud removes a www. subdomain added to a verified domain if it doesn't verify within 12 hours.",
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.UseStateForUnknown(),
+					stringplanmodifier.RequiresReplaceIf(
+						func(ctx context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
+							changes := req.ConfigValue.IsUnknown() || redirectChanges(req.StateValue, req.PlanValue)
+							resp.RequiresReplace = changes && !rootVerifiedInState(ctx, req.State, &resp.Diagnostics)
+						},
+						replaceUnverifiedDomain, replaceUnverifiedDomain,
+					),
 				},
 			},
 			"wildcard_enabled": schema.BoolAttribute{
 				Optional: true,
-				Description: "Enable wildcard subdomain. Create-time only; changing this " +
-					"forces a new domain.",
+				Computed: true,
+				Description: "Enable wildcard subdomain. Set it to false to remove the wildcard; leaving it out keeps " +
+					"the domain's current setting. Changing it updates a verified domain in place, and forces a new " +
+					"domain while the domain is not verified. Laravel Cloud removes a wildcard added to a verified " +
+					"domain if it doesn't verify within 12 hours.",
 				PlanModifiers: []planmodifier.Bool{
-					boolplanmodifier.RequiresReplace(),
+					boolplanmodifier.UseStateForUnknown(),
+					boolplanmodifier.RequiresReplaceIf(
+						func(ctx context.Context, req planmodifier.BoolRequest, resp *boolplanmodifier.RequiresReplaceIfFuncResponse) {
+							// A value known only at apply time may be a change, and
+							// Terraform refuses to turn an update into a
+							// replacement once it knows.
+							changes := req.ConfigValue.IsUnknown() || wildcardChanges(req.StateValue, req.PlanValue)
+							resp.RequiresReplace = changes && !rootVerifiedInState(ctx, req.State, &resp.Diagnostics)
+						},
+						replaceUnverifiedDomain, replaceUnverifiedDomain,
+					),
 				},
 			},
 			"verification_method": schema.StringAttribute{
@@ -189,9 +212,6 @@ func (r *DomainResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"downtime": schema.BoolAttribute{
 				Computed:    true,
 				Description: "Whether attaching the domain incurs downtime.",
-				PlanModifiers: []planmodifier.Bool{
-					boolplanmodifier.UseStateForUnknown(),
-				},
 			},
 			"created_at": schema.StringAttribute{
 				Computed: true,
@@ -201,7 +221,8 @@ func (r *DomainResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Description: "Whether apply waits for the domain to verify, asking Laravel Cloud to check its DNS " +
 					"records once a minute, for up to verification_timeout minutes. Create the records in dns_records " +
 					"first, for example from a previous apply. A domain that does not verify in time is kept, with a " +
-					"warning. Setting it on an existing domain waits on the next apply.",
+					"warning. Setting it on an existing domain waits on the next apply, and so does changing www_redirect or " +
+					"wildcard_enabled while it is set.",
 			},
 			"verification_timeout": schema.Int64Attribute{
 				Optional:    true,
@@ -234,11 +255,11 @@ func (r *DomainResource) Create(ctx context.Context, req resource.CreateRequest,
 	createReq := client.CreateDomainRequest{
 		Name: plan.Name.ValueString(),
 	}
-	if !plan.WWWRedirect.IsNull() {
+	if redirectChanges(types.StringNull(), plan.WWWRedirect) {
 		v := plan.WWWRedirect.ValueString()
 		createReq.WWWRedirect = &v
 	}
-	if !plan.WildcardEnabled.IsNull() {
+	if !plan.WildcardEnabled.IsNull() && !plan.WildcardEnabled.IsUnknown() {
 		v := plan.WildcardEnabled.ValueBool()
 		createReq.WildcardEnabled = &v
 	}
@@ -261,7 +282,7 @@ func (r *DomainResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 	if plan.WaitForVerification.ValueBool() {
-		if d := waitForDomainVerification(ctx, r.client, domain.ID, verificationTimeout(plan), &resp.Diagnostics); d != nil {
+		if d := waitForDomainVerification(ctx, r.client, domain.ID, plan, &resp.Diagnostics); d != nil {
 			domain = d
 		}
 	}
@@ -288,6 +309,8 @@ func (r *DomainResource) Read(ctx context.Context, req resource.ReadRequest, res
 	}
 
 	mapDomainToState(domain, &state)
+	state.WWWRedirect = readWWWRedirect(domain.Attributes, state.WWWRedirect)
+	state.WildcardEnabled = types.BoolValue(domain.Attributes.WildcardEnabled)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -304,40 +327,33 @@ func (r *DomainResource) Update(ctx context.Context, req resource.UpdateRequest,
 		return
 	}
 
-	// verification_method is the entire PATCH body and the API requires it.
-	// Sending "" when the user never configured one is a guaranteed 422, and
-	// since every other attribute forces replacement there is nothing else an
-	// update could be for -- so with no verification method there is no call
-	// to make.
-	if plan.VerificationMethod.IsNull() || plan.VerificationMethod.IsUnknown() {
-		// Carry the plan forward, not the prior state: verification_method is
-		// Optional-only, so removing it from config plans a null, and writing
-		// the old value back would contradict the plan and fail the apply with
-		// "provider produced inconsistent result after apply". The computed
-		// attributes are copied across because there is no fresh response.
-		plan.ID = state.ID
-		plan.EnvironmentID = state.EnvironmentID
-		plan.DomainType = state.DomainType
-		plan.HostnameStatus = state.HostnameStatus
-		plan.SSLStatus = state.SSLStatus
-		plan.OriginStatus = state.OriginStatus
-		plan.CloudflareStrategy = state.CloudflareStrategy
-		plan.Downtime = state.Downtime
-		plan.Stage = state.Stage
-		plan.ActionRequired = state.ActionRequired
-		plan.LastVerifiedAt = state.LastVerifiedAt
-		plan.DNSRecords = state.DNSRecords
-		plan.CreatedAt = state.CreatedAt
-		r.waitOnUpdate(ctx, &plan, state, &resp.Diagnostics)
-		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-		return
+	// Only what changed is sent: the API refuses www_redirect and
+	// wildcard_enabled while a hostname of the domain is still verifying, even
+	// when they match what the domain already has.
+	var updateReq client.UpdateDomainRequest
+	if !plan.VerificationMethod.Equal(state.VerificationMethod) {
+		updateReq.VerificationMethod = plan.VerificationMethod.ValueString()
 	}
-
-	updateReq := client.UpdateDomainRequest{
-		VerificationMethod: plan.VerificationMethod.ValueString(),
+	if redirectChanges(state.WWWRedirect, plan.WWWRedirect) {
+		updateReq.WWWRedirect = &client.NullableString{Value: plan.WWWRedirect.ValueString()}
+		if plan.WWWRedirect.ValueString() == noRedirect {
+			updateReq.WWWRedirect = &client.NullableString{Null: true}
+		}
 	}
+	if wildcardChanges(state.WildcardEnabled, plan.WildcardEnabled) {
+		updateReq.WildcardEnabled = plan.WildcardEnabled.ValueBoolPointer()
+	}
+	changesHostnames := updateReq.WWWRedirect != nil || updateReq.WildcardEnabled != nil
 
-	domain, err := r.client.UpdateDomain(ctx, state.ID.ValueString(), updateReq)
+	var domain *client.DomainData
+	var err error
+	if updateReq == (client.UpdateDomainRequest{}) {
+		// The API refuses an empty update. Nothing on the domain changes when
+		// verification_method is removed or only the wait settings do.
+		domain, err = r.client.GetDomain(ctx, state.ID.ValueString())
+	} else {
+		domain, err = r.client.UpdateDomain(ctx, state.ID.ValueString(), updateReq)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating domain", err.Error())
 		return
@@ -345,18 +361,69 @@ func (r *DomainResource) Update(ctx context.Context, req resource.UpdateRequest,
 
 	plan.EnvironmentID = state.EnvironmentID
 	mapDomainToState(domain, &plan)
-	r.waitOnUpdate(ctx, &plan, state, &resp.Diagnostics)
+	if plan.WaitForVerification.ValueBool() && (changesHostnames || !state.WaitForVerification.ValueBool()) {
+		if d := waitForDomainVerification(ctx, r.client, state.ID.ValueString(), plan, &resp.Diagnostics); d != nil {
+			mapDomainToState(d, &plan)
+		}
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// waitOnUpdate waits for the domain to verify when wait_for_verification was
-// just turned on, so setting it on an existing domain waits once.
-func (r *DomainResource) waitOnUpdate(ctx context.Context, plan *DomainResourceModel, state DomainResourceModel, diags *diag.Diagnostics) {
-	if !plan.WaitForVerification.ValueBool() || state.WaitForVerification.ValueBool() {
-		return
+const replaceUnverifiedDomain = "Requires replacement while the domain is not verified."
+
+// rootVerifiedInState reports whether the domain itself is verified, whatever
+// the state of its www. and wildcard subdomains. Until it is, Laravel Cloud
+// refuses to change its redirect or wildcard, and replacing it interrupts
+// nothing. Once it is, replacing it would take a live domain offline.
+func rootVerifiedInState(ctx context.Context, state tfsdk.State, diags *diag.Diagnostics) bool {
+	var hostname, ssl, origin types.String
+	diags.Append(state.GetAttribute(ctx, path.Root("hostname_status"), &hostname)...)
+	diags.Append(state.GetAttribute(ctx, path.Root("ssl_status"), &ssl)...)
+	diags.Append(state.GetAttribute(ctx, path.Root("origin_status"), &origin)...)
+	return client.DomainHostStatus{
+		HostnameStatus: hostname.ValueString(),
+		SSLStatus:      ssl.ValueString(),
+		OriginStatus:   origin.ValueString(),
+	}.Verified()
+}
+
+// wildcardChanges reports whether the plan turns the wildcard on or off. State
+// written before the provider read wildcard_enabled back has null for off.
+func wildcardChanges(state, plan types.Bool) bool {
+	return !plan.IsNull() && !plan.IsUnknown() && plan.ValueBool() != state.ValueBool()
+}
+
+// noRedirect is how www_redirect says the domain has no www. subdomain. The API
+// uses null, which can't be told apart from leaving the setting out.
+const noRedirect = "none"
+
+// redirectChanges reports whether the plan changes the redirect. State written
+// before the provider read www_redirect back has null for no redirect.
+func redirectChanges(state, plan types.String) bool {
+	current := noRedirect
+	if !state.IsNull() {
+		current = state.ValueString()
 	}
-	if d := waitForDomainVerification(ctx, r.client, state.ID.ValueString(), verificationTimeout(*plan), diags); d != nil {
-		mapDomainToState(d, plan)
+	return !plan.IsNull() && !plan.IsUnknown() && plan.ValueString() != current
+}
+
+// readWWWRedirect works out www_redirect from what the API reports. Its
+// redirect field only ever says root_to_www; www_to_root shows as a www.
+// subdomain with no redirect reported.
+func readWWWRedirect(a client.DomainAttributes, prior types.String) types.String {
+	switch {
+	case a.Redirect != nil:
+		return types.StringValue(*a.Redirect)
+	case a.WWW == nil:
+		return types.StringValue(noRedirect)
+	case a.RootVerified() && !a.Verified():
+		// A root_to_www added to a verified domain is not reported until every
+		// subdomain that is still pending verifies, so until then it looks like
+		// www_to_root, even when the www. subdomain itself is verified. A later
+		// read records it.
+		return prior
+	default:
+		return types.StringValue("www_to_root")
 	}
 }
 
@@ -418,8 +485,11 @@ func mapDomainToState(d *client.DomainData, state *DomainResourceModel) {
 	state.LastVerifiedAt = types.StringPointerValue(d.Attributes.LastVerifiedAt)
 	state.DNSRecords = domainDNSRecordsObject(d.Attributes.DNSRecords)
 	state.CreatedAt = types.StringPointerValue(d.Attributes.CreatedAt)
-	if d.Attributes.Redirect != nil {
-		state.WWWRedirect = types.StringValue(*d.Attributes.Redirect)
+	if state.WWWRedirect.IsUnknown() {
+		state.WWWRedirect = readWWWRedirect(d.Attributes, types.StringNull())
+	}
+	if state.WildcardEnabled.IsUnknown() {
+		state.WildcardEnabled = types.BoolValue(d.Attributes.WildcardEnabled)
 	}
 }
 
