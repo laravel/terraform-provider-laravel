@@ -64,5 +64,5 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 # The primary domain is imported by environment ID.
-terraform import laravel_cloud_environment_primary_domain.example env-...
+terraform import laravel_cloud_environment_primary_domain.production env-...
 ```

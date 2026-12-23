@@ -114,8 +114,12 @@ func (r *EnvironmentPrimaryDomainResource) Read(ctx context.Context, req resourc
 		return
 	}
 	// A response that leaves the primary domain out says nothing about it, so
-	// the recorded one stays.
+	// the recorded one stays. An import has none recorded.
 	if !primary.Reported {
+		if state.DomainID.IsNull() {
+			resp.Diagnostics.AddError("Primary domain not imported", "Laravel Cloud did not report the primary domain of "+
+				"environment "+state.EnvironmentID.ValueString()+", so there is nothing to record. Try again later.")
+		}
 		return
 	}
 	// Cleared outside Terraform, or its domain was deleted: plan to set it

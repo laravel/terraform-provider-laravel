@@ -8,6 +8,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 )
 
 const primaryDomainAddr = "laravel_cloud_environment_primary_domain.env"
@@ -175,7 +176,8 @@ func TestEnvironmentPrimaryDomainUnverifiedPlan(t *testing.T) {
 }
 
 // TestEnvironmentPrimaryDomainNotReportedPlan: a response without the primary
-// domain says nothing about it, so nothing is planned.
+// domain says nothing about it, so nothing is planned. An import has no
+// earlier value to keep, so it fails.
 func TestEnvironmentPrimaryDomainNotReportedPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	config := primaryDomainConfig(baseURL, "first.example.com", "first")
@@ -191,6 +193,11 @@ func TestEnvironmentPrimaryDomainNotReportedPlan(t *testing.T) {
 				},
 				Config:           config,
 				ConfigPlanChecks: planNothing(),
+			},
+			{
+				ResourceName: primaryDomainAddr,
+				ImportState:  true,
+				ExpectError:  regexp.MustCompile(`Laravel\s+Cloud\s+did\s+not\s+report\s+the\s+primary\s+domain`),
 			},
 		},
 	})
@@ -256,8 +263,18 @@ func TestEnvironmentPrimaryDomainDestroyPlan(t *testing.T) {
 }
 
 // TestEnvironmentPrimaryDomainEnvironmentChangePlan: pointing it at another
-// environment clears the primary domain of the one it leaves.
+// environment clears the primary domain of the one it leaves, also when the
+// replacement goes first.
 func TestEnvironmentPrimaryDomainEnvironmentChangePlan(t *testing.T) {
+	t.Run("destroy first", func(t *testing.T) {
+		testPrimaryDomainEnvironmentChange(t, false, plancheck.ResourceActionDestroyBeforeCreate)
+	})
+	t.Run("create first", func(t *testing.T) {
+		testPrimaryDomainEnvironmentChange(t, true, plancheck.ResourceActionCreateBeforeDestroy)
+	})
+}
+
+func testPrimaryDomainEnvironmentChange(t *testing.T, createBeforeDestroy bool, action plancheck.ResourceActionType) {
 	f, baseURL := newFakeCloud(t)
 	config := func(env, domain string) string {
 		return primaryDomainConfig(baseURL, "first.example.com", "") + fmt.Sprintf(`
@@ -277,8 +294,12 @@ resource "laravel_cloud_domain" "staging" {
 resource "laravel_cloud_environment_primary_domain" "env" {
   environment_id = laravel_cloud_environment.%s.id
   domain_id      = laravel_cloud_domain.%s.id
+
+  lifecycle {
+    create_before_destroy = %t
+  }
 }
-`, env, domain)
+`, env, domain, createBeforeDestroy)
 	}
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -286,7 +307,7 @@ resource "laravel_cloud_environment_primary_domain" "env" {
 			{Config: config("env", "first"), Check: primaryDomainIs(f, "first", 1)},
 			{
 				Config:           config("staging", "staging"),
-				ConfigPlanChecks: primaryDomainPlans(plancheck.ResourceActionReplace),
+				ConfigPlanChecks: primaryDomainPlans(action),
 				Check: func(s *terraform.State) error {
 					resources := s.RootModule().Resources
 					f.mu.Lock()
@@ -302,4 +323,56 @@ resource "laravel_cloud_environment_primary_domain" "env" {
 			},
 		},
 	})
+}
+
+// TestEnvironmentPrimaryDomainReplacedInPlacePlan: a replacement on the same
+// environment, whichever of the two instances goes first and whether or not
+// the domain changes, leaves the environment with its primary domain.
+func TestEnvironmentPrimaryDomainReplacedInPlacePlan(t *testing.T) {
+	for _, tc := range []struct {
+		name, after         string
+		createBeforeDestroy bool
+		action              plancheck.ResourceActionType
+		writes              int
+	}{
+		{"create first, another domain", "second", true, plancheck.ResourceActionCreateBeforeDestroy, 2},
+		{"create first, same domain", "first", true, plancheck.ResourceActionCreateBeforeDestroy, 2},
+		{"destroy first, same domain", "first", false, plancheck.ResourceActionDestroyBeforeCreate, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			config := func(trigger, domain string) string {
+				return primaryDomainConfig(baseURL, "first.example.com", "") + fmt.Sprintf(`
+resource "laravel_cloud_application" "other" {
+  name       = %q
+  repository = "acme/other"
+  region     = "us-east-2"
+}
+
+resource "laravel_cloud_environment_primary_domain" "env" {
+  environment_id = laravel_cloud_environment.env.id
+  domain_id      = laravel_cloud_domain.%s.id
+
+  lifecycle {
+    create_before_destroy = %t
+    replace_triggered_by  = [laravel_cloud_application.other.name]
+  }
+}
+`, trigger, domain, tc.createBeforeDestroy)
+			}
+			resource.Test(t, resource.TestCase{
+				TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_2_0)},
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: config("before", "first"), Check: primaryDomainIs(f, "first", 1)},
+					{
+						Config:           config("after", tc.after),
+						ConfigPlanChecks: primaryDomainPlans(tc.action),
+						Check:            primaryDomainIs(f, tc.after, tc.writes),
+					},
+					{Config: config("after", tc.after), ConfigPlanChecks: planNothing()},
+				},
+			})
+		})
+	}
 }
