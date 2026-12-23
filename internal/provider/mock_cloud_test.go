@@ -74,8 +74,14 @@ type fakeCloud struct {
 	// postDeploy is whether the organization has post-deploy commands. Without
 	// them the API ignores post_deploy_command and never reports it.
 	postDeploy bool
-	// hideUsesFlags leaves uses_vanity_domain and uses_purge_edge_cache_on_deploy
-	// out of environment responses, as the API did before it reported them.
+	// basicAuthPasswords holds the HTTP basic authentication password of each
+	// environment that uses it, by environment ID, and noBasicAuth is whether
+	// the organization's plan lacks it.
+	basicAuthPasswords map[string]string
+	noBasicAuth        bool
+	// hideUsesFlags leaves uses_vanity_domain, uses_purge_edge_cache_on_deploy,
+	// uses_read_only_build_token and uses_http_basic_auth out of environment
+	// responses, as the API did before it reported them.
 	hideUsesFlags bool
 	// hideCreateOnly leaves out the cluster and edge network of an
 	// environment, the cluster of a cache or database cluster and the version
@@ -252,16 +258,17 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 	t.Helper()
 
 	f := &fakeCloud{
-		apps:         map[string]*client.ApplicationData{},
-		repositories: map[string]bool{},
-		envs:         map[string]*client.EnvironmentData{},
-		appEnvs:      map[string][]string{},
-		objects:      map[string]map[string]map[string]any{},
-		children:     map[string][]string{},
-		parents:      map[string]map[string]string{},
-		vars:         map[string]map[string]string{},
-		varOrder:     map[string][]string{},
-		secrets:      newFakeSecrets(),
+		apps:               map[string]*client.ApplicationData{},
+		basicAuthPasswords: map[string]string{},
+		repositories:       map[string]bool{},
+		envs:               map[string]*client.EnvironmentData{},
+		appEnvs:            map[string][]string{},
+		objects:            map[string]map[string]map[string]any{},
+		children:           map[string][]string{},
+		parents:            map[string]map[string]string{},
+		vars:               map[string]map[string]string{},
+		varOrder:           map[string][]string{},
+		secrets:            newFakeSecrets(),
 
 		busy:          map[string]int{},
 		queued:        map[string]*fakeQueuedDeployment{},
@@ -620,6 +627,10 @@ func (f *fakeCloud) updateApplication(w http.ResponseWriter, r *http.Request) {
 				if env := f.envs[envID]; env != nil {
 					env.Relationships.Branch = client.Relationship{}
 					env.BranchName = ""
+					// Read-only build tokens exist only for GitHub.
+					if provider != "github" {
+						env.Attributes.UsesReadOnlyBuildToken = ptr(false)
+					}
 				}
 			}
 		}
@@ -686,6 +697,8 @@ func (f *fakeCloud) environmentView(env *client.EnvironmentData) client.Environm
 	if f.hideUsesFlags {
 		view.Attributes.UsesVanityDomain = nil
 		view.Attributes.UsesPurgeEdgeCacheOnDeploy = nil
+		view.Attributes.UsesReadOnlyBuildToken = nil
+		view.Attributes.UsesHTTPBasicAuth = nil
 	}
 	if f.hideCreateOnly {
 		view.Attributes.EdgeNetworkID = nil
@@ -815,6 +828,8 @@ func (f *fakeCloud) newEnvironment(appID, name, branch string) *client.Environme
 			// Laravel Cloud turns both on for a new environment.
 			UsesVanityDomain:           ptr(true),
 			UsesPurgeEdgeCacheOnDeploy: ptr(true),
+			UsesReadOnlyBuildToken:     ptr(f.onGitHub(appID)),
+			UsesHTTPBasicAuth:          ptr(false),
 			// A new environment's app instance is the smallest Flex size,
 			// which hibernates.
 			UsesHibernation:   ptr(true),
@@ -996,6 +1011,10 @@ func (f *fakeCloud) updateEnvironment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
+	if err := f.accessSettingsError(env, body); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
 	f.envUpdates = append(f.envUpdates, req)
 	if f.promoteOnUpdate {
 		// As if someone made this environment its application's default
@@ -1063,6 +1082,7 @@ func (f *fakeCloud) updateEnvironment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
+	f.applyAccessSettings(env, req)
 	// sleep_timeout is never reported, but it turns sleep mode on -- unless
 	// the size cannot hibernate, in which case the real API turns sleep mode
 	// and the wake-up interval off and still answers 200. An interval sent

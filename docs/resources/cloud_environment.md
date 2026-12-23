@@ -73,8 +73,15 @@ resource "laravel_cloud_environment" "production" {
   response_headers_hsts_max_age = 31536000
 }
 
-# A staging environment that deploys the develop branch and asks search
-# engines not to index it.
+variable "staging_password" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
+# A staging environment that deploys the develop branch, asks search engines
+# not to index it, and lets visitors in only with the username admin and a
+# password.
 resource "laravel_cloud_environment" "staging" {
   application_id = laravel_cloud_application.example.id
   name           = "staging"
@@ -85,6 +92,14 @@ resource "laravel_cloud_environment" "staging" {
   uses_push_to_deploy = true
 
   response_headers_robots_tag = "noindex, nofollow"
+
+  # Terraform 1.11 or later: the password is sent but never stored in state,
+  # and the ephemeral variable keeps it out of saved plans. Bump the version to
+  # send a new one. Earlier versions can use http_basic_auth_password, which is
+  # kept in state.
+  uses_http_basic_auth                = true
+  http_basic_auth_password_wo         = var.staging_password
+  http_basic_auth_password_wo_version = 1
 }
 
 # Private Cloud: an environment on a dedicated cluster whose application uses
@@ -143,6 +158,9 @@ resource "aws_iam_role" "worker" {
 - `firewall_block_path` (Boolean) Whether the firewall blocks requests for common exploit paths.
 - `firewall_browser_integrity_check` (Boolean) Whether the firewall runs a browser integrity check on requests.
 - `hibernation_wake_up_interval` (Number) Minutes between periodic wake-ups of a hibernating environment (1-10080, up to 7 days). Set 0 to turn periodic wake-ups off.
+- `http_basic_auth_password` (String, Sensitive) HTTP basic authentication password: 5-32 characters, without a colon or whitespace at either end. Needs uses_http_basic_auth = true. The API never reports it back, so a password changed outside Terraform is not detected, and the first apply after an import sends it again. It is stored in Terraform state; with Terraform 1.11 or later, use http_basic_auth_password_wo instead to keep it out of state.
+- `http_basic_auth_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) HTTP basic authentication password as a write-only argument (Terraform 1.11 or later): it is sent and never stored in plan or state. Because Terraform cannot see it change, it is sent only when HTTP basic authentication is turned on and when http_basic_auth_password_wo_version changes; bump the version to change the password.
+- `http_basic_auth_password_wo_version` (Number) Version of http_basic_auth_password_wo. Changing it sends the current http_basic_auth_password_wo.
 - `nightwatch_token` (String, Sensitive) Nightwatch environment token (44 chars) that connects the environment to Nightwatch. Removing it disconnects Nightwatch. The API never reports it back, so a token changed outside Terraform is not detected. It is stored in Terraform state; with Terraform 1.11 or later, use nightwatch_token_wo instead to keep it out of state.
 - `nightwatch_token_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Nightwatch environment token as a write-only argument (Terraform 1.11 or later): it is sent and never stored in plan or state. Because Terraform cannot see it change, it is sent only on create and when nightwatch_token_wo_version changes; bump the version to rotate it. Removing both disconnects Nightwatch.
 - `nightwatch_token_wo_version` (Number) Version of nightwatch_token_wo. Changing it sends the current nightwatch_token_wo.
@@ -164,9 +182,11 @@ resource "aws_iam_role" "worker" {
 - `start_command` (String) Command that starts a dynamic application that is not PHP, such as "gunicorn myproject.wsgi" (max 255 chars). Required by the API for dynamic JavaScript, Python, Ruby, Go, Rust and Java applications, and rejected for PHP and static ones.
 - `timeout` (Number) Seconds the environment waits for the application to respond before timing out (5-60). Applies on the next deployment. Leave unset to keep the platform default.
 - `uses_deploy_hook` (Boolean)
+- `uses_http_basic_auth` (Boolean) Whether visitors must sign in with HTTP basic authentication, with the username admin and the password in http_basic_auth_password or http_basic_auth_password_wo, one of which is required when true. Not available on every plan. Applies on the next deployment. Leave unset to keep what Laravel Cloud has: removing it leaves HTTP basic authentication on, and false turns it off.
 - `uses_octane` (Boolean)
 - `uses_purge_edge_cache_on_deploy` (Boolean) Whether a deploy purges the edge cache. Leave unset to keep what Laravel Cloud has, which is on for a new environment.
 - `uses_push_to_deploy` (Boolean)
+- `uses_read_only_build_token` (Boolean) Whether builds clone the repository with a read-only GitHub token, which can read the repositories of the same GitHub account or organization and cannot push. Only for GitHub repositories. Applies on the next deployment. Leave unset to keep what Laravel Cloud has, which is on for a new environment that deploys from GitHub.
 - `uses_vanity_domain` (Boolean)
 - `vanity_domain` (String) Subdomain label of the environment's vanity domain, such as "my-app" for my-app.laravel.cloud: 3 to 63 lowercase letters, numbers and dashes, not starting or ending with a dash. The full hostname is in vanity_hostname. Leave unset to keep the assigned default. The API allows one change every 30 minutes.
 - `websocket_application_id` (String) WebSocket application (laravel_cloud_websocket_application) to attach. Removing it detaches the application. A detach or another application attached outside Terraform shows in the next plan; left unset, the attachment is not managed.

@@ -111,6 +111,22 @@ func TestEnvironmentCreateRollbackPlan(t *testing.T) {
 			},
 		},
 		{
+			// Left without its password, the environment would be public.
+			name: "basic auth not on the plan",
+			settings: `  uses_http_basic_auth     = true
+  http_basic_auth_password = "secret-pass"
+`,
+			refuse:  func(f *fakeCloud) { f.noBasicAuth = true },
+			allow:   func(f *fakeCloud) { f.noBasicAuth = false },
+			refused: "Could not apply the environment's settings",
+			applied: func(e *client.EnvironmentData) error {
+				if !*e.Attributes.UsesHTTPBasicAuth {
+					return fmt.Errorf("HTTP basic authentication is off")
+				}
+				return nil
+			},
+		},
+		{
 			// Laravel Cloud accepts the update but ignores the setting.
 			name:     "ignored setting",
 			settings: "  post_deploy_command = \"php artisan queue:restart\"\n",

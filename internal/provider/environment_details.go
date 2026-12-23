@@ -11,8 +11,9 @@ import (
 )
 
 // This file maps the environment's read-only details (display name,
-// framework, language, hibernation, preview pull request) and its post-deploy
-// command.
+// framework, language, hibernation, preview pull request), its post-deploy
+// command, and whether it uses HTTP basic authentication and a read-only build
+// token.
 
 const (
 	postDeployIgnoredSummary     = "Laravel Cloud did not apply post_deploy_command"
@@ -61,6 +62,8 @@ func mapDetailsToState(env *client.EnvironmentData, state *EnvironmentResourceMo
 	state.CreatedFromAutomation = types.BoolValue(a.CreatedFromAutomation)
 	state.PullRequest = pullRequestFromAPI(a.PullRequest)
 	state.AwsTrustPolicy = types.StringPointerValue(a.AwsTrustPolicy)
+	keepBoolIfAbsent(&state.UsesReadOnlyBuildToken, a.UsesReadOnlyBuildToken)
+	keepBoolIfAbsent(&state.UsesHTTPBasicAuth, a.UsesHTTPBasicAuth)
 }
 
 // setUnknownDetailsFromAPI resolves the details the plan left unknown.
@@ -87,11 +90,15 @@ func keepUnknownDetails(plan *EnvironmentResourceModel, src EnvironmentResourceM
 			*f.plan = *f.src
 		}
 	}
-	if plan.UsesHibernation.IsUnknown() {
-		plan.UsesHibernation = src.UsesHibernation
-	}
-	if plan.CreatedFromAutomation.IsUnknown() {
-		plan.CreatedFromAutomation = src.CreatedFromAutomation
+	for _, f := range []struct{ plan, src *types.Bool }{
+		{&plan.UsesHibernation, &src.UsesHibernation},
+		{&plan.CreatedFromAutomation, &src.CreatedFromAutomation},
+		{&plan.UsesReadOnlyBuildToken, &src.UsesReadOnlyBuildToken},
+		{&plan.UsesHTTPBasicAuth, &src.UsesHTTPBasicAuth},
+	} {
+		if f.plan.IsUnknown() {
+			*f.plan = *f.src
+		}
 	}
 	if plan.PullRequest.IsUnknown() {
 		plan.PullRequest = src.PullRequest
