@@ -273,7 +273,6 @@ func (r *CacheResource) Create(ctx context.Context, req resource.CreateRequest, 
 	// Save the cache before waiting, so it is not lost if the wait fails.
 	mapCacheToState(cache, &plan)
 	setUnknownStringPtrFromAPI(&plan.ClusterID, cache.Attributes.ClusterID)
-	resp.Diagnostics.Append(forgetFormerValues(ctx, resp.Private, "cluster_id")...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -331,8 +330,8 @@ func (r *CacheResource) Update(ctx context.Context, req resource.UpdateRequest, 
 
 	updateReq := cacheUpdateRequest(plan, state)
 
-	// Nothing the API can update changed, as when a cluster_id it does not
-	// report is recorded. Send nothing and keep the computed values.
+	// Nothing the API can update changed, as when a cluster_id it no
+	// longer reports is dropped. Send nothing and keep the computed values.
 	if updateReq == (client.UpdateCacheRequest{}) {
 		plan.ID = state.ID
 		plan.Status = state.Status

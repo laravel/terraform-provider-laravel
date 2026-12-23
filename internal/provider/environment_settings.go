@@ -1,6 +1,8 @@
 package provider
 
 import (
+	"slices"
+
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
@@ -215,10 +217,7 @@ func readFilesystemKeys(dst *[]FilesystemKeyModel, attached *client.BucketKeys) 
 			IsDefaultDisk: types.BoolValue(k.Meta.IsDefaultDisk),
 		}
 	}
-	recorded := map[string]int{}
-	for _, k := range *dst {
-		recorded[k.KeyID.ValueString()]++
-	}
+	recorded := map[string]bool{}
 
 	keys := make([]FilesystemKeyModel, 0, len(order))
 	for _, k := range *dst {
@@ -227,16 +226,18 @@ func readFilesystemKeys(dst *[]FilesystemKeyModel, attached *client.BucketKeys) 
 		if !ok {
 			continue
 		}
-		// The API lists a key once, so for one attached under several disks
-		// it says only that the key is still attached.
-		if recorded[id] > 1 {
+		// The API lists a key once. For one attached under several disks, a
+		// report that matches one of them says nothing about the others; one
+		// that matches none means they changed.
+		if slices.Contains(*dst, reported) {
 			keys = append(keys, k)
-			continue
+		} else if !recorded[id] {
+			keys = append(keys, reported)
 		}
-		keys = append(keys, reported)
+		recorded[id] = true
 	}
 	for _, id := range order {
-		if recorded[id] == 0 {
+		if !recorded[id] {
 			keys = append(keys, reportedKeys[id])
 		}
 	}

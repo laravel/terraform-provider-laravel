@@ -46,20 +46,37 @@ func formerValues(ctx context.Context, private privateState, attribute string) (
 	return values, diags
 }
 
+// noneReportedKey is the private state key that says the API reports no value
+// for an attribute, as for a database cluster on shared infrastructure. Without
+// it, a null in state may only mean that no version of the provider read the
+// attribute back yet.
+func noneReportedKey(attribute string) string { return "none_" + attribute }
+
+func noneReported(ctx context.Context, private privateState, attribute string) (bool, diag.Diagnostics) {
+	raw, diags := private.GetKey(ctx, noneReportedKey(attribute))
+	return len(raw) > 0, diags
+}
+
 // readCreateOnly records the value the API reports for a create-only
-// attribute, and remembers the one it replaces. A value the API does not
-// report keeps the recorded one.
+// attribute, and remembers the one it replaces. When the API reports none, a
+// recorded value stays: Terraform does not let a plan keep a null in place of
+// a configured value, so dropping it would plan a change on every run.
 func readCreateOnly(ctx context.Context, private privateState, attribute string, recorded *types.String, reported *string) diag.Diagnostics {
-	if reported == nil || *reported == "" || recorded.ValueString() == *reported {
-		return nil
+	if reported == nil || *reported == "" {
+		return private.SetKey(ctx, noneReportedKey(attribute), []byte("true"))
+	}
+	diags := private.SetKey(ctx, noneReportedKey(attribute), nil)
+	if diags.HasError() || recorded.ValueString() == *reported {
+		return diags
 	}
 	former := recorded.ValueString()
 	*recorded = types.StringValue(*reported)
 	if former == "" {
-		return nil
+		return diags
 	}
 
-	values, diags := formerValues(ctx, private, attribute)
+	values, d := formerValues(ctx, private, attribute)
+	diags.Append(d...)
 	if diags.HasError() || slices.Contains(values, former) {
 		return diags
 	}
@@ -72,20 +89,17 @@ func readCreateOnly(ctx context.Context, private privateState, attribute string,
 	return diags
 }
 
-// forgetFormerValues drops what readCreateOnly remembered. Create calls it,
-// because a replacement starts with the private state of what it replaces.
-func forgetFormerValues(ctx context.Context, private privateState, attributes ...string) diag.Diagnostics {
-	var diags diag.Diagnostics
-	for _, a := range attributes {
-		diags.Append(private.SetKey(ctx, formerValuesKey(a), nil)...)
-	}
-	return diags
+// leftUnset says whether a create-only attribute has no value. An empty string,
+// as from a variable that defaults to one, is no value either: the API reads
+// it as null and picks one itself.
+func leftUnset(v types.String) bool {
+	return v.IsNull() || v.Equal(types.StringValue(""))
 }
 
 // replaceIfConfigurationChanges plans a create-only attribute that Read
 // refreshes with readCreateOnly. Left unset, it keeps the recorded value. A
-// configured value that differs replaces the resource, unless it is one the
-// resource had before, in which case the configuration did not change and the
+// configured value that differs replaces the resource, unless it is one that
+// was recorded before, in which case the configuration did not change and the
 // recorded value is kept with a warning.
 func replaceIfConfigurationChanges() planmodifier.String {
 	return createOnlyReadBack{}
@@ -105,22 +119,31 @@ func (createOnlyReadBack) PlanModifyString(ctx context.Context, req planmodifier
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
-	if req.ConfigValue.IsNull() {
-		resp.PlanValue = req.StateValue
-		return
-	}
-	if req.PlanValue.Equal(req.StateValue) {
-		return
-	}
 	attribute := req.Path.String()
-	// The API reports no value, as for a resource on shared infrastructure, so
-	// applying one only records it.
-	if req.StateValue.IsNull() {
+	none, diags := noneReported(ctx, req.Private, attribute)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if leftUnset(req.ConfigValue) {
+		resp.PlanValue = req.ConfigValue
+		if !none && !leftUnset(req.StateValue) {
+			resp.PlanValue = req.StateValue
+		}
+		return
+	}
+	same := req.PlanValue.Equal(req.StateValue)
+	if same && !none {
+		return
+	}
+	// No value in state is one like any other once the API has reported none.
+	// Until then the configured value may well be the real one.
+	if leftUnset(req.StateValue) && !none {
 		resp.Diagnostics.AddAttributeWarning(req.Path,
-			fmt.Sprintf("%s is only used when the resource is created", attribute),
-			fmt.Sprintf("Laravel Cloud reports no %[1]s for this resource, and it cannot be set on an existing one. "+
-				"Applying records the configured value in state and leaves the resource as it is. To replace the "+
-				"resource with one that has it, use the -replace option.", attribute),
+			fmt.Sprintf("%s has not been read from Laravel Cloud yet", attribute),
+			fmt.Sprintf("The state was last refreshed by a version of this provider that did not read %[1]s back. "+
+				"Applying records the configured value and leaves the resource as it is. Plan with a refresh to compare "+
+				"it with the real one.", attribute),
 		)
 		return
 	}
@@ -136,20 +159,25 @@ func (createOnlyReadBack) PlanModifyString(ctx context.Context, req planmodifier
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if !slices.Contains(values, req.ConfigValue.ValueString()) {
+	if !same && !slices.Contains(values, req.ConfigValue.ValueString()) {
 		resp.RequiresReplace = true
 		return
 	}
 
 	resp.PlanValue = req.StateValue
+	reported := fmt.Sprintf("%q", req.StateValue.ValueString())
+	accept := fmt.Sprintf("set %[1]s = %[2]s or remove %[1]s", attribute, reported)
+	if none {
+		reported, accept = "none", "remove "+attribute
+	}
 	resp.Diagnostics.AddAttributeWarning(req.Path,
 		fmt.Sprintf("%s does not match the configuration", attribute),
-		fmt.Sprintf("The configuration sets %[1]s = %[2]q, but Laravel Cloud reports %[3]q. Either it was changed "+
+		fmt.Sprintf("The configuration sets %[1]s = %[2]q, but Laravel Cloud reports %[3]s. Either it was changed "+
 			"outside Terraform, or an earlier version of this provider recorded the configured value without being able "+
 			"to check it.\n\nTerraform keeps the resource as it is, because applying the configured value would replace "+
-			"it. To accept the current value, set %[1]s = %[3]q or remove %[1]s. To replace the resource with one that "+
-			"has the configured value, use the -replace option.",
-			attribute, req.ConfigValue.ValueString(), req.StateValue.ValueString()),
+			"it. To accept the current value, %[4]s. To replace the resource with one that has the configured value, use "+
+			"the -replace option.",
+			attribute, req.ConfigValue.ValueString(), reported, accept),
 	)
 }
 

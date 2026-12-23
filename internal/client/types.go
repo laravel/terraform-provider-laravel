@@ -3,6 +3,8 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"slices"
 )
 
 // ---------------------------------------------------------------------
@@ -1483,6 +1485,34 @@ type EnvironmentRelationships struct {
 // a key once even when it is attached under several disks.
 type BucketKeys struct {
 	Data []BucketKeyIdentifier `json:"data"`
+}
+
+// UnmarshalJSON also accepts the list as an object with numeric keys, such as
+// {"0": a, "2": b}, which the API sends when a key is attached under several
+// disks.
+func (k *BucketKeys) UnmarshalJSON(raw []byte) error {
+	var doc struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	k.Data = nil
+	if len(doc.Data) == 0 {
+		return nil
+	}
+	if doc.Data[0] != '{' {
+		return json.Unmarshal(doc.Data, &k.Data)
+	}
+	var byIndex map[int]BucketKeyIdentifier
+	if err := json.Unmarshal(doc.Data, &byIndex); err != nil {
+		return err
+	}
+	k.Data = make([]BucketKeyIdentifier, 0, len(byIndex))
+	for _, i := range slices.Sorted(maps.Keys(byIndex)) {
+		k.Data = append(k.Data, byIndex[i])
+	}
+	return nil
 }
 
 // Reported says whether the response carries the list.

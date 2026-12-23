@@ -780,7 +780,8 @@ func (f *fakeCloud) createEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	env := f.newEnvironment(appID, req.Name, req.Branch)
 	env.Attributes.ClusterID = req.ClusterID
-	if req.EdgeNetworkID != nil {
+	// The API reads an empty string as null.
+	if ptrValue(req.EdgeNetworkID) != "" {
 		env.Attributes.EdgeNetworkID = req.EdgeNetworkID
 	}
 	f.serveEnvironment(env, serving, build)

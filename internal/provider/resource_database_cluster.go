@@ -131,9 +131,9 @@ func (r *DatabaseClusterResource) Schema(_ context.Context, _ resource.SchemaReq
 					"cluster's region. When omitted, an AWS RDS type is placed on one of the " +
 					"organization's dedicated RDS clusters in the region, in no defined order, so set it " +
 					"when the organization has more than one there; Laravel MySQL goes to the shared, " +
-					"least-loaded infrastructure. Null on shared infrastructure. Changing it forces a new " +
-					"cluster, because the API's update endpoint accepts config and nothing else; removing " +
-					"it keeps the cluster where it is.",
+					"least-loaded infrastructure. Null on shared infrastructure. Changing it, or adding one " +
+					"to a cluster on shared infrastructure, forces a new, empty cluster, because the API's " +
+					"update endpoint accepts config and nothing else; removing it keeps the cluster where it is.",
 				PlanModifiers: []planmodifier.String{
 					replaceIfConfigurationChanges(),
 				},
@@ -259,7 +259,6 @@ func (r *DatabaseClusterResource) Create(ctx context.Context, req resource.Creat
 	setUnknownStringPtrFromAPI(&plan.Version, cluster.Attributes.Version)
 	setUnknownStringPtrFromAPI(&plan.ClusterID, cluster.Attributes.ClusterID)
 
-	resp.Diagnostics.Append(forgetFormerValues(ctx, resp.Private, "version", "cluster_id")...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -309,7 +308,7 @@ func (r *DatabaseClusterResource) Update(ctx context.Context, req resource.Updat
 
 	// config is the only thing the API accepts on update. When it asks for
 	// nothing new -- the change is to force_destroy, or a cluster_id the API
-	// does not report is being recorded -- there is nothing to send, and the
+	// no longer reports is being dropped -- there is nothing to send, and the
 	// computed values were planned from state.
 	if plan.Config.Equal(state.Config) {
 		plan.ID = state.ID

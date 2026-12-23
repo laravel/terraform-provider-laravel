@@ -65,7 +65,7 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 				// Without a cluster_id, the API picks one of the organization's
 				// clusters.
 				if t, _ := a["type"].(string); strings.HasPrefix(t, "aws_elasticache_") {
-					if a["cluster_id"] == nil {
+					if a["cluster_id"] == nil || a["cluster_id"] == "" {
 						a["cluster_id"] = fakePickedClusterID
 					}
 					a["is_public"] = false
@@ -913,7 +913,7 @@ func seedCluster(body map[string]any, _ string) map[string]any {
 		if t == "laravel_mysql_84" && a["version"] == nil {
 			a["version"] = "8.4"
 		}
-		if strings.HasPrefix(t, "aws_rds_") && a["cluster_id"] == nil {
+		if strings.HasPrefix(t, "aws_rds_") && (a["cluster_id"] == nil || a["cluster_id"] == "") {
 			a["cluster_id"] = fakePickedClusterID
 		}
 	}

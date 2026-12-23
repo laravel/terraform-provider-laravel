@@ -142,9 +142,10 @@ func TestEnvironmentFilesystemKeysUnmanagedPlan(t *testing.T) {
 }
 
 // TestEnvironmentFilesystemKeysSharedKeyPlan: the API lists a key once even
-// when it is attached under two disks, which must not read as a detach.
+// when it is attached under two disks, which must not read as a detach. One
+// disk that is neither of them is a change.
 func TestEnvironmentFilesystemKeysSharedKeyPlan(t *testing.T) {
-	_, baseURL := newFakeCloud(t)
+	f, baseURL := newFakeCloud(t)
 	config := filesystemKeysConfig(baseURL, `
   filesystem_keys = [
     { key_id = "key-1", disk = "public", is_default_disk = true },
@@ -155,6 +156,18 @@ func TestEnvironmentFilesystemKeysSharedKeyPlan(t *testing.T) {
 		Steps: []resource.TestStep{
 			{Config: config},
 			{Config: config, ConfigPlanChecks: planNothing()},
+			{
+				PreConfig: func() {
+					attachKeys(f, client.FilesystemKeyAttachment{ID: "key-1", Disk: "unexpected", IsDefaultDisk: true})
+				},
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(filesystemKeysAddr, plancheck.ResourceActionUpdate),
+				}},
+				Check: keysAttached(f,
+					client.FilesystemKeyAttachment{ID: "key-1", Disk: "public", IsDefaultDisk: true},
+					client.FilesystemKeyAttachment{ID: "key-1", Disk: "private"}),
+			},
 		},
 	})
 }
@@ -173,7 +186,7 @@ func TestReadFilesystemKeys(t *testing.T) {
 		return out
 	}
 	a, b, c := model("key-a", "a", true), model("key-b", "b", false), model("key-c", "c", false)
-	a2 := model("key-a", "a2", false)
+	a2, a3 := model("key-a", "a2", false), model("key-a", "a3", false)
 
 	for name, tc := range map[string]struct {
 		recorded []FilesystemKeyModel
@@ -189,6 +202,8 @@ func TestReadFilesystemKeys(t *testing.T) {
 		"new ones follow":         {[]FilesystemKeyModel{b}, reported(c, a, b), []FilesystemKeyModel{b, c, a}},
 		"changed keeps its place": {[]FilesystemKeyModel{b, a}, reported(a2, b), []FilesystemKeyModel{b, a2}},
 		"key under two disks":     {[]FilesystemKeyModel{a, a2, b}, reported(a, b), []FilesystemKeyModel{a, a2, b}},
+		"second of two disks":     {[]FilesystemKeyModel{a, a2, b}, reported(a2, b), []FilesystemKeyModel{a, a2, b}},
+		"neither of two disks":    {[]FilesystemKeyModel{a, b, a2}, reported(a3, b), []FilesystemKeyModel{a3, b}},
 		"both disks detached":     {[]FilesystemKeyModel{a, a2, b}, reported(b), []FilesystemKeyModel{b}},
 	} {
 		t.Run(name, func(t *testing.T) {

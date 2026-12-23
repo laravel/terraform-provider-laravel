@@ -377,30 +377,33 @@ func TestAccEnvironmentResource_cacheSameApply(t *testing.T) {
 // TestAccEnvironmentResource_filesystemKeysReadBack covers bucket keys that are
 // detached, and attached differently, outside Terraform. The order in the
 // configuration is not the one the keys were created in, and must not matter.
+// One key is attached under two disks, and the API lists it once.
 func TestAccEnvironmentResource_filesystemKeysReadBack(t *testing.T) {
 	name := testAccName()
 	const addr = "laravel_cloud_environment.test"
 	var envID, secondKeyID string
 	config := testAccEnvironmentFilesystemKeysConfig(name)
 	attached := resource.ComposeAggregateTestCheckFunc(
-		resource.TestCheckResourceAttr(addr, "filesystem_keys.#", "2"),
+		resource.TestCheckResourceAttr(addr, "filesystem_keys.#", "3"),
 		resource.TestCheckResourceAttrPair(addr, "filesystem_keys.0.key_id", "laravel_cloud_storage_bucket_key.second", "id"),
-		resource.TestCheckResourceAttrPair(addr, "filesystem_keys.1.key_id", "laravel_cloud_storage_bucket_key.first", "id"),
+		resource.TestCheckResourceAttrPair(addr, "filesystem_keys.1.key_id", "laravel_cloud_storage_bucket_key.second", "id"),
+		resource.TestCheckResourceAttrPair(addr, "filesystem_keys.2.key_id", "laravel_cloud_storage_bucket_key.first", "id"),
 		func(s *terraform.State) error {
 			envID = s.RootModule().Resources[addr].Primary.ID
+			firstKeyID := s.RootModule().Resources["laravel_cloud_storage_bucket_key.first"].Primary.ID
 			secondKeyID = s.RootModule().Resources["laravel_cloud_storage_bucket_key.second"].Primary.ID
 			env, err := testAccClient().GetEnvironment(context.Background(), envID)
 			if err != nil {
 				return err
 			}
-			got := map[string]bool{}
+			got := map[string]int{}
 			if keys := env.Relationships.BucketKeys; keys.Reported() {
 				for _, k := range keys.Data {
-					got[k.Meta.Disk] = k.Meta.IsDefaultDisk
+					got[k.ID]++
 				}
 			}
-			if want := map[string]bool{"second": true, "first": false}; !maps.Equal(got, want) {
-				return fmt.Errorf("environment %s reports disks %v, want %v", envID, got, want)
+			if want := map[string]int{firstKeyID: 1, secondKeyID: 1}; !maps.Equal(got, want) {
+				return fmt.Errorf("environment %s reports bucket keys %v, want %v", envID, got, want)
 			}
 			return nil
 		},
@@ -470,6 +473,7 @@ resource "laravel_cloud_environment" "test" {
 
   filesystem_keys = [
     { key_id = laravel_cloud_storage_bucket_key.second.id, disk = "second", is_default_disk = true },
+    { key_id = laravel_cloud_storage_bucket_key.second.id, disk = "second-copy" },
     { key_id = laravel_cloud_storage_bucket_key.first.id, disk = "first" },
   ]
 }

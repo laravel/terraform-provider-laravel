@@ -9,8 +9,12 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -163,33 +167,21 @@ func TestCreateOnlyUpgradePlan(t *testing.T) {
 	for _, c := range createOnlyCases() {
 		for _, tc := range []struct {
 			name, config string
-			// recorded is state before the upgrade, and added whether the
-			// value was added to the configuration after the create.
+			// recorded is state before the upgrade.
 			recorded knownvalue.Check
-			added    bool
 		}{
-			{"unset", "", knownvalue.Null(), false},
-			{"configured", `"actual"`, knownvalue.StringExact("actual"), false},
-			{"added later and right", `"actual"`, knownvalue.StringExact("actual"), true},
-			{"added later and wrong", `"wrong"`, knownvalue.StringExact("wrong"), true},
+			{"unset", "", knownvalue.Null()},
+			{"right", `"actual"`, knownvalue.StringExact("actual")},
+			{"wrong", `"wrong"`, knownvalue.StringExact("wrong")},
+			{"empty", `""`, knownvalue.StringExact("")},
 		} {
 			t.Run(c.name+"/"+tc.name, func(t *testing.T) {
 				f, baseURL := newFakeCloud(t)
 				hide(f, true)
-				steps := []resource.TestStep{}
-				if tc.added {
-					steps = append(steps, resource.TestStep{
-						Config:            c.config(baseURL, ""),
-						ConfigStateChecks: c.state(knownvalue.Null()),
-					}, resource.TestStep{
-						Config:           c.config(baseURL, tc.config),
-						ConfigPlanChecks: c.plan(plancheck.ResourceActionUpdate),
-					})
-				}
-				steps = append(steps, resource.TestStep{
+				steps := []resource.TestStep{{
 					Config:            c.config(baseURL, tc.config),
 					ConfigStateChecks: c.state(tc.recorded),
-				}, resource.TestStep{
+				}, {
 					PreConfig: func() {
 						c.report(f, ptr("actual"))
 						hide(f, false)
@@ -197,17 +189,86 @@ func TestCreateOnlyUpgradePlan(t *testing.T) {
 					Config:            c.config(baseURL, tc.config),
 					ConfigPlanChecks:  planNothing(),
 					ConfigStateChecks: c.state(knownvalue.StringExact("actual")),
-				}, resource.TestStep{
+				}, {
 					// Another refresh, from the state the first one left.
 					Config:           c.config(baseURL, tc.config),
 					ConfigPlanChecks: planNothing(),
-				})
+				}}
 				resource.Test(t, resource.TestCase{
 					ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 					Steps:                    steps,
 				})
 			})
 		}
+	}
+}
+
+// TestCreateOnlyNoneReportedPlan: the API can say there is no value, as for a
+// database cluster on shared infrastructure. A recorded value that is still
+// configured then stays, with a warning, and is dropped once it is removed.
+// Configuring one is a change like any other.
+func TestCreateOnlyNoneReportedPlan(t *testing.T) {
+	for _, c := range createOnlyCases() {
+		t.Run(c.name, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: c.config(baseURL, `"first"`)},
+					{
+						PreConfig:         func() { c.report(f, nil) },
+						Config:            c.config(baseURL, `"first"`),
+						ConfigPlanChecks:  planNothing(),
+						ConfigStateChecks: c.state(knownvalue.StringExact("first")),
+					},
+					{
+						Config:            c.config(baseURL, ""),
+						ConfigPlanChecks:  c.plan(plancheck.ResourceActionUpdate),
+						ConfigStateChecks: c.state(knownvalue.Null()),
+					},
+					{
+						Config:           c.config(baseURL, ""),
+						ConfigPlanChecks: planNothing(),
+					},
+					{
+						// An empty string is no value either.
+						Config:           c.config(baseURL, `""`),
+						ConfigPlanChecks: c.plan(plancheck.ResourceActionUpdate),
+					},
+					{
+						Config:           c.config(baseURL, `""`),
+						ConfigPlanChecks: planNothing(),
+					},
+					{
+						Config:            c.config(baseURL, `"first"`),
+						ConfigPlanChecks:  c.plan(plancheck.ResourceActionDestroyBeforeCreate),
+						ConfigStateChecks: c.state(knownvalue.StringExact("first")),
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestCreateOnlyNotReadYet: a null that no refresh has confirmed, as when the
+// first plan after an upgrade skips the refresh, says nothing about the real
+// value, so adding one must not replace the resource.
+func TestCreateOnlyNotReadYet(t *testing.T) {
+	object := tftypes.Object{AttributeTypes: map[string]tftypes.Type{}}
+	exists := tftypes.NewValue(object, map[string]tftypes.Value{})
+	req := planmodifier.StringRequest{
+		Path:        path.Root("cluster_id"),
+		State:       tfsdk.State{Raw: exists},
+		Plan:        tfsdk.Plan{Raw: exists},
+		ConfigValue: types.StringValue("dc-1"),
+		PlanValue:   types.StringValue("dc-1"),
+		StateValue:  types.StringNull(),
+	}
+	resp := &planmodifier.StringResponse{PlanValue: req.PlanValue}
+	replaceIfConfigurationChanges().PlanModifyString(context.Background(), req, resp)
+	if resp.RequiresReplace || !resp.PlanValue.Equal(req.ConfigValue) || resp.Diagnostics.WarningsCount() != 1 || resp.Diagnostics.HasError() {
+		t.Errorf("replace = %t, plan = %s, diagnostics = %v; want the configured value recorded in place, with a warning",
+			resp.RequiresReplace, resp.PlanValue, resp.Diagnostics)
 	}
 }
 
@@ -336,8 +397,19 @@ func TestEnvironmentDefaultEdgeNetworkPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	const addr = "laravel_cloud_environment.production"
 	config := func(id string) string {
-		_, production := takeoverConfig(baseURL, fmt.Sprintf("  edge_network_id = %q\n", id))
+		edge := ""
+		if id != "" {
+			edge = fmt.Sprintf("  edge_network_id = %q\n", id)
+		}
+		_, production := takeoverConfig(baseURL, edge)
 		return production
+	}
+	setEdge := func(id *string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, env := range f.envs {
+			env.Attributes.EdgeNetworkID = id
+		}
 	}
 	inState := func(id string) []statecheck.StateCheck {
 		return []statecheck.StateCheck{
@@ -363,16 +435,22 @@ func TestEnvironmentDefaultEdgeNetworkPlan(t *testing.T) {
 				ExpectError: regexp.MustCompile(`edge_network_id cannot be changed on the default environment`),
 			},
 			{
-				PreConfig: func() {
-					f.mu.Lock()
-					defer f.mu.Unlock()
-					for _, env := range f.envs {
-						env.Attributes.EdgeNetworkID = ptr("edgenet-0003")
-					}
-				},
+				PreConfig:         func() { setEdge(ptr("edgenet-0003")) },
 				Config:            config("edgenet-0003"),
 				ConfigPlanChecks:  planNothing(),
 				ConfigStateChecks: inState("edgenet-0003"),
+			},
+			{
+				PreConfig: func() { setEdge(nil) },
+				Config:    config(""),
+			},
+			{
+				// An empty string is not another edge network.
+				Config: strings.Replace(config("x"), `"x"`, `""`, 1),
+			},
+			{
+				Config:      config("edgenet-0004"),
+				ExpectError: regexp.MustCompile(`Remove\s+edge_network_id`),
 			},
 		},
 	})
@@ -469,11 +547,8 @@ func TestReadCreateOnly(t *testing.T) {
 		if !recorded.Equal(step.want) || !slices.Equal(former, step.former) {
 			t.Fatalf("after %v: recorded %s, former %v; want %s, %v", ptrValue(step.reported), recorded, former, step.want, step.former)
 		}
-	}
-	if d := forgetFormerValues(ctx, private, "version"); d.HasError() {
-		t.Fatal(d)
-	}
-	if former, _ := formerValues(ctx, private, "version"); former != nil {
-		t.Fatalf("former values left after forgetting them: %v", former)
+		if none, _ := noneReported(ctx, private, "version"); none != (ptrValue(step.reported) == "") {
+			t.Fatalf("after %q: none reported = %t", ptrValue(step.reported), none)
+		}
 	}
 }

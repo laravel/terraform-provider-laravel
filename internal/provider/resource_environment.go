@@ -785,7 +785,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 
 	// An adopted environment already lives wherever it was created; the edge
 	// network is chosen only on create.
-	if adopted && isSet(plan.EdgeNetworkID) && !plan.EdgeNetworkID.Equal(types.StringPointerValue(env.Attributes.EdgeNetworkID)) {
+	if adopted && isSet(plan.EdgeNetworkID) && !leftUnset(plan.EdgeNetworkID) && !plan.EdgeNetworkID.Equal(types.StringPointerValue(env.Attributes.EdgeNetworkID)) {
 		resp.Diagnostics.AddWarning(
 			"edge_network_id not applied to the existing environment",
 			fmt.Sprintf("An environment named %q already existed and was adopted instead of created, so edge_network_id "+
@@ -1769,6 +1769,8 @@ func (r *EnvironmentResource) refuseDefaultEnvironmentReplacement(ctx context.Co
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("edge_network_id"), &configEdge)...)
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("edge_network_id"), &planEdge)...)
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("edge_network_id"), &stateEdge)...)
+	noEdgeReported, diags := noneReported(ctx, req.Private, "edge_network_id")
+	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() || r.client == nil {
 		return
 	}
@@ -1788,12 +1790,15 @@ func (r *EnvironmentResource) refuseDefaultEnvironmentReplacement(ctx context.Co
 		if configCluster.IsUnknown() {
 			keep = "Its value is known only after apply, which replaces the environment even if it turns out the same. " + keep
 		}
-	case !configEdge.IsNull() && !stateEdge.IsNull() && !planEdge.Equal(stateEdge):
+	case !leftUnset(configEdge) && !planEdge.Equal(stateEdge) && (!leftUnset(stateEdge) || noEdgeReported):
 		// The plan still differs from state only when the attribute replaces
 		// the environment, see replaceIfConfigurationChanges.
 		attribute = "edge_network_id"
-		keep = fmt.Sprintf("Keep edge_network_id = %q (to move the environment, change its edge network in the dashboard, "+
-			"then set edge_network_id to match)", stateEdge.ValueString())
+		keep = "Remove edge_network_id"
+		if !leftUnset(stateEdge) {
+			keep = fmt.Sprintf("Keep edge_network_id = %q", stateEdge.ValueString())
+		}
+		keep += " (to move the environment, change its edge network in the dashboard, then set edge_network_id to match)"
 		if configEdge.IsUnknown() {
 			keep = "Its value is known only after apply, which replaces the environment even if it turns out the same. " + keep
 		}
