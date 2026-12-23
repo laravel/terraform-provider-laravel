@@ -13,8 +13,9 @@ import (
 // Readable settings follow the same rules as the rest of the resource: Read
 // overwrites them from the API, and a setting the configuration leaves unset
 // takes whatever the platform reports, so upgrading the provider adopts values
-// set in the dashboard instead of planning to reset them. nightwatch_token and
-// filesystem_keys are never reported back, so they keep their configured value.
+// set in the dashboard instead of planning to reset them. nightwatch_token is
+// never reported back, so it keeps its configured value, and filesystem_keys is
+// followed only once it is configured, like the other attachments.
 
 // isSet reports whether a planned value was configured, as opposed to null or
 // still unknown because an Optional+Computed attribute was left unset.
@@ -195,6 +196,53 @@ func filesystemKeysRequest(keys []FilesystemKeyModel) *[]client.FilesystemKeyAtt
 	return &out
 }
 
+// readFilesystemKeys records the bucket keys the API reports for attachments
+// the configuration manages. The API lists them in no defined order, so
+// recorded ones keep their place, with what changed about them, and new ones
+// follow. Keys left unset stay unset: attachments made in the dashboard are
+// not managed, and recording them would plan to detach them.
+func readFilesystemKeys(dst *[]FilesystemKeyModel, attached *client.BucketKeys) {
+	if *dst == nil || !attached.Reported() {
+		return
+	}
+	reportedKeys := map[string]FilesystemKeyModel{}
+	var order []string
+	for _, k := range attached.Data {
+		order = append(order, k.ID)
+		reportedKeys[k.ID] = FilesystemKeyModel{
+			KeyID:         types.StringValue(k.ID),
+			Disk:          types.StringValue(k.Meta.Disk),
+			IsDefaultDisk: types.BoolValue(k.Meta.IsDefaultDisk),
+		}
+	}
+	recorded := map[string]int{}
+	for _, k := range *dst {
+		recorded[k.KeyID.ValueString()]++
+	}
+
+	keys := make([]FilesystemKeyModel, 0, len(order))
+	for _, k := range *dst {
+		id := k.KeyID.ValueString()
+		reported, ok := reportedKeys[id]
+		if !ok {
+			continue
+		}
+		// The API lists a key once, so for one attached under several disks
+		// it says only that the key is still attached.
+		if recorded[id] > 1 {
+			keys = append(keys, k)
+			continue
+		}
+		keys = append(keys, reported)
+	}
+	for _, id := range order {
+		if recorded[id] == 0 {
+			keys = append(keys, reportedKeys[id])
+		}
+	}
+	*dst = keys
+}
+
 func filesystemKeysEqual(a, b []FilesystemKeyModel) bool {
 	if (a == nil) != (b == nil) || len(a) != len(b) {
 		return false
@@ -328,6 +376,7 @@ func addSettingsFromCreateDiff(req *client.UpdateEnvironmentRequest, plan Enviro
 		req.NightwatchToken = nullableStringRequest(plan.NightwatchToken)
 		changed = true
 	}
+	// Not in the responses this works from.
 	if plan.FilesystemKeys != nil {
 		req.FilesystemKeys = filesystemKeysRequest(plan.FilesystemKeys)
 		changed = true

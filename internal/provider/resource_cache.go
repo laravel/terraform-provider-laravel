@@ -22,7 +22,9 @@ import (
 
 var (
 	_ resource.Resource                   = &CacheResource{}
+	_ resource.ResourceWithUpgradeState   = &CacheResource{}
 	_ resource.ResourceWithImportState    = &CacheResource{}
+	_ resource.ResourceWithModifyPlan     = &CacheResource{}
 	_ resource.ResourceWithValidateConfig = &CacheResource{}
 )
 
@@ -83,6 +85,7 @@ func (r *CacheResource) Metadata(_ context.Context, req resource.MetadataRequest
 
 func (r *CacheResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		Version:     readBackSchemaVersion,
 		Description: "Manages a Laravel Cloud cache (Valkey/Redis).",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -172,17 +175,16 @@ func (r *CacheResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 			},
 			"cluster_id": schema.StringAttribute{
 				Optional: true,
+				Computed: true,
 				Description: "Dedicated ElastiCache cluster ID, from the laravel_cloud_dedicated_clusters data " +
 					"source (type elasticache-clusters). Only the ElastiCache types accept it, and the cluster " +
 					"must be active and in the cache's region. When omitted, the API picks one of the " +
 					"organization's dedicated ElastiCache clusters in that region, in no defined order, so " +
-					"set it when the organization has more than one there. Create-only: no API endpoint " +
-					"reports a cache's cluster, so Terraform cannot read it back, detect a cache on another " +
-					"cluster, or fill it in on import. An imported cache leaves it null, and adding it to " +
-					"the configuration afterwards records it without replacing the cache. Changing a " +
-					"recorded value forces a new cache, as the update endpoint does not accept it.",
+					"set it when the organization has more than one there. Null for a cache on shared " +
+					"infrastructure. Changing it forces a new cache, as the update endpoint does not accept " +
+					"it; removing it keeps the cache where it is.",
 				PlanModifiers: []planmodifier.String{
-					requiresReplaceUnlessImported(),
+					replaceIfConfigurationChanges(),
 				},
 			},
 			"connection_details": schema.SingleNestedAttribute{
@@ -234,9 +236,8 @@ func (r *CacheResource) Create(ctx context.Context, req resource.CreateRequest, 
 		v := plan.EvictionPolicy.ValueString()
 		createReq.EvictionPolicy = &v
 	}
-	if !plan.ClusterID.IsNull() {
-		v := plan.ClusterID.ValueString()
-		createReq.ClusterID = &v
+	if isSet(plan.ClusterID) {
+		createReq.ClusterID = plan.ClusterID.ValueStringPointer()
 	}
 	if !plan.UsesHibernation.IsNull() && !plan.UsesHibernation.IsUnknown() {
 		createReq.UsesHibernation = plan.UsesHibernation.ValueBoolPointer()
@@ -271,6 +272,8 @@ func (r *CacheResource) Create(ctx context.Context, req resource.CreateRequest, 
 
 	// Save the cache before waiting, so it is not lost if the wait fails.
 	mapCacheToState(cache, &plan)
+	setUnknownStringPtrFromAPI(&plan.ClusterID, cache.Attributes.ClusterID)
+	resp.Diagnostics.Append(forgetFormerValues(ctx, resp.Private, "cluster_id")...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -309,6 +312,7 @@ func (r *CacheResource) Read(ctx context.Context, req resource.ReadRequest, resp
 	}
 
 	mapCacheToState(cache, &state)
+	resp.Diagnostics.Append(readCreateOnly(ctx, resp.Private, "cluster_id", &state.ClusterID, cache.Attributes.ClusterID)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -325,6 +329,41 @@ func (r *CacheResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		return
 	}
 
+	updateReq := cacheUpdateRequest(plan, state)
+
+	// Nothing the API can update changed, as when a cluster_id it does not
+	// report is recorded. Send nothing and keep the computed values.
+	if updateReq == (client.UpdateCacheRequest{}) {
+		plan.ID = state.ID
+		plan.Status = state.Status
+		plan.Connection = state.Connection
+		plan.CreatedAt = state.CreatedAt
+		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+		return
+	}
+
+	// The API refuses an update while the cache is busy ("An update is
+	// already in progress for this cache"), which includes the first minute
+	// or so after create: the connection details Create waits for arrive
+	// before the cache leaves "creating".
+	var cache *client.CacheData
+	err := client.RetryOnConflict(ctx, cacheBusyAttempts, cacheBusyInterval, func() error {
+		var updateErr error
+		cache, updateErr = r.client.UpdateCache(ctx, state.ID.ValueString(), updateReq)
+		return updateErr
+	}, client.IsBusy)
+	if err != nil {
+		resp.Diagnostics.AddError("Error updating cache", err.Error())
+		return
+	}
+
+	mapCacheToState(cache, &plan)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// cacheUpdateRequest carries the attributes the update endpoint accepts that
+// differ between plan and state.
+func cacheUpdateRequest(plan, state CacheResourceModel) client.UpdateCacheRequest {
 	updateReq := client.UpdateCacheRequest{}
 	if !plan.Name.Equal(state.Name) {
 		v := plan.Name.ValueString()
@@ -352,35 +391,26 @@ func (r *CacheResource) Update(ctx context.Context, req resource.UpdateRequest, 
 		updateReq.UsesHibernation = plan.UsesHibernation.ValueBoolPointer()
 		updateReq.HibernationTimeout = plan.HibernationTimeout.ValueInt64Pointer()
 	}
+	return updateReq
+}
 
-	// Nothing the API can update changed -- the change is to cluster_id being
-	// recorded after an import. Send nothing and keep the computed values.
-	if updateReq == (client.UpdateCacheRequest{}) {
-		plan.ID = state.ID
-		plan.Status = state.Status
-		plan.Connection = state.Connection
-		plan.CreatedAt = state.CreatedAt
-		resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+// ModifyPlan keeps the computed values on a plan that sends nothing to the
+// API, so that a configured cluster_id the cache keeps its own over plans no
+// change at all.
+func (r *CacheResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
-
-	// The API refuses an update while the cache is busy ("An update is
-	// already in progress for this cache"), which includes the first minute
-	// or so after create: the connection details Create waits for arrive
-	// before the cache leaves "creating".
-	var cache *client.CacheData
-	err := client.RetryOnConflict(ctx, cacheBusyAttempts, cacheBusyInterval, func() error {
-		var updateErr error
-		cache, updateErr = r.client.UpdateCache(ctx, state.ID.ValueString(), updateReq)
-		return updateErr
-	}, client.IsBusy)
-	if err != nil {
-		resp.Diagnostics.AddError("Error updating cache", err.Error())
+	var plan, state CacheResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() || cacheUpdateRequest(plan, state) != (client.UpdateCacheRequest{}) {
 		return
 	}
-
-	mapCacheToState(cache, &plan)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	plan.Status = state.Status
+	plan.Connection = state.Connection
+	plan.CreatedAt = state.CreatedAt
+	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
 }
 
 func (r *CacheResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -504,6 +534,10 @@ func (hibernationTimeoutFollowsUsesHibernation) PlanModifyInt64(ctx context.Cont
 // (aws_elasticache_valkey, aws_elasticache_redis).
 func isElastiCacheType(t string) bool {
 	return strings.HasPrefix(t, "aws_elasticache_")
+}
+
+func (r *CacheResource) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	return upgradeUnchangedState(ctx, r)
 }
 
 func (r *CacheResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

@@ -43,6 +43,15 @@ func TestAccDatabase_createWithCluster(t *testing.T) {
 					},
 				),
 			},
+			{
+				// The version comes back too. config takes every default the
+				// API reports, force_destroy is not an API setting, and the
+				// cluster was still being created when status was recorded.
+				ResourceName:            "laravel_cloud_database_cluster.test",
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"config", "force_destroy", "status"},
+			},
 		},
 	})
 }

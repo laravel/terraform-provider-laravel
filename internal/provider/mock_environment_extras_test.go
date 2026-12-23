@@ -166,10 +166,16 @@ func (f *fakeCloud) registerEnvironmentExtraRoutes(mux *http.ServeMux) {
 // applyEnvironmentSettings applies the newer PATCH fields the way the API does.
 // Response headers and firewall toggles merge into what is there. The serving
 // mode is fixed at creation, and only a static site has a root to change.
-// nightwatch_token and filesystem_keys are accepted but never reported back;
-// tests read them from f.envUpdates.
+// nightwatch_token is accepted but never reported back; tests read it from
+// f.envUpdates.
 func (f *fakeCloud) applyEnvironmentSettings(env *client.EnvironmentData, req client.UpdateEnvironmentRequest) error {
 	a := &env.Attributes
+	if req.FilesystemKeys != nil {
+		if f.bucketKeys == nil {
+			f.bucketKeys = map[string][]client.FilesystemKeyAttachment{}
+		}
+		f.bucketKeys[env.ID] = *req.FilesystemKeys
+	}
 	if req.Serving != nil {
 		current := "process"
 		if a.Serving != nil && a.Serving.Mode != "" {
@@ -238,6 +244,26 @@ func (f *fakeCloud) applyEnvironmentSettings(env *client.EnvironmentData, req cl
 		a.NetworkSettings.Firewall.BrowserIntegrityCheck = req.FirewallBrowserIntegrityCheck
 	}
 	return nil
+}
+
+// fakeDefaultEdgeNetworkID is the edge network of an environment created
+// without one.
+const fakeDefaultEdgeNetworkID = "edgenet-0001"
+
+// attachedBucketKeys renders an environment's bucket keys the way the API does
+// for include=bucketKeys: not in the order they were sent, and each key once.
+func (f *fakeCloud) attachedBucketKeys(envID string) *client.BucketKeys {
+	out := []client.BucketKeyIdentifier{}
+	for _, k := range f.bucketKeys[envID] {
+		if slices.ContainsFunc(out, func(o client.BucketKeyIdentifier) bool { return o.ID == k.ID }) {
+			continue
+		}
+		id := client.BucketKeyIdentifier{Type: "filesystemKeys", ID: k.ID}
+		id.Meta.Disk, id.Meta.IsDefaultDisk = k.Disk, k.IsDefaultDisk
+		out = append(out, id)
+	}
+	slices.SortFunc(out, func(a, b client.BucketKeyIdentifier) int { return strings.Compare(a.ID, b.ID) })
+	return &client.BucketKeys{Data: out}
 }
 
 // restoreNulls marks the nullable fields that arrived as an explicit null.

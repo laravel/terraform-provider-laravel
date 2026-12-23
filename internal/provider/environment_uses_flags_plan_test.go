@@ -88,7 +88,7 @@ func TestEnvironmentUsesFlagsDriftPlan(t *testing.T) {
 				ResourceName:            usesFlagsAddr,
 				ImportState:             true,
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"edge_network_id", "php_version"},
+				ImportStateVerifyIgnore: []string{"php_version"},
 			},
 			{
 				Config:           config,

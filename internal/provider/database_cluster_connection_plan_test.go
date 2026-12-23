@@ -22,8 +22,8 @@ import (
 // connection password.
 //
 // connection_details is Computed with no plan modifier, so any in-place update
-// -- and an import always plans one, for version and force_destroy, which the
-// API never reports -- planned the whole object as unknown. An unknown object
+// -- and an import always plans one, for force_destroy, which the API does not
+// know -- planned the whole object as unknown. An unknown object
 // cannot carry the sensitive mark on its nested password, which is what
 // Terraform warns about.
 
@@ -175,8 +175,8 @@ func TestDatabaseClusterImportPlansNoConfigChangePlan(t *testing.T) {
 				ImportStatePersist: true,
 			},
 			{
-				// Only version and force_destroy, which the API never reports,
-				// are recorded; nothing else moves.
+				// Only force_destroy, which is not an API setting, is
+				// recorded; nothing else moves.
 				Config: config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
