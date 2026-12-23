@@ -10,6 +10,8 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	resourcefw "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -296,6 +298,31 @@ func TestCreateOnlyNoneReportedAfterChangePlan(t *testing.T) {
 						Config:            c.config(baseURL, `"first"`),
 						ConfigPlanChecks:  c.plan(plancheck.ResourceActionDestroyBeforeCreate),
 						ConfigStateChecks: c.state(knownvalue.StringExact("first")),
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestCreateOnlyAddedWithoutRefreshPlan: the create already says that the API
+// reports no value, so adding one is a change even when no refresh ran since.
+func TestCreateOnlyAddedWithoutRefreshPlan(t *testing.T) {
+	for _, c := range createOnlyCases() {
+		t.Run(c.name, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			f.hideCreateOnly = true
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+				Steps: []resource.TestStep{
+					{
+						Config:            c.config(baseURL, ""),
+						ConfigStateChecks: c.state(knownvalue.Null()),
+					},
+					{
+						Config:           c.config(baseURL, `"first"`),
+						ConfigPlanChecks: c.plan(plancheck.ResourceActionDestroyBeforeCreate),
 					},
 				},
 			})
@@ -602,6 +629,41 @@ func TestReadCreateOnly(t *testing.T) {
 		}
 		if none, _ := noneReported(ctx, private, "version"); none != (ptrValue(step.reported) == "") {
 			t.Fatalf("after %q: none reported = %t", ptrValue(step.reported), none)
+		}
+	}
+}
+
+// TestCreateOnlyReplaceAdvice: the warning suggests -replace, which removes an
+// application's default environment from state and cannot create it again, so
+// the ones for an environment say so.
+func TestCreateOnlyReplaceAdvice(t *testing.T) {
+	const caveat = "does not work for an application's default environment"
+	for _, tc := range []struct {
+		name       string
+		resource   resourcefw.Resource
+		attributes []string
+		caveat     bool
+	}{
+		{"environment", NewEnvironmentResource(), []string{"cluster_id", "edge_network_id"}, true},
+		{"cache", NewCacheResource(), []string{"cluster_id"}, false},
+		{"database cluster", NewDatabaseClusterResource(), []string{"cluster_id", "version"}, false},
+	} {
+		var s resourcefw.SchemaResponse
+		tc.resource.Schema(context.Background(), resourcefw.SchemaRequest{}, &s)
+		for _, attribute := range tc.attributes {
+			found := false
+			for _, m := range s.Schema.Attributes[attribute].(schema.StringAttribute).PlanModifiers {
+				if m, ok := m.(createOnlyReadBack); ok {
+					found = true
+					advice := m.mismatch(attribute, "a", "b", false)
+					if !strings.Contains(advice, "-replace") || strings.Contains(advice, caveat) != tc.caveat {
+						t.Errorf("%s %s: want the caveat about default environments = %t in %q", tc.name, attribute, tc.caveat, advice)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s %s does not use createOnlyReadBack", tc.name, attribute)
+			}
 		}
 	}
 }

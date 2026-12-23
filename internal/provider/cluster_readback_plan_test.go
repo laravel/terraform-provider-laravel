@@ -202,6 +202,29 @@ resource "laravel_cloud_environment" "preview" {
 					Config:      config(baseURL, `cluster_id = "dc-1"`, `cluster_id = "dc-2"`, ""),
 					ExpectError: regexp.MustCompile(`cluster_id cannot be applied to the existing environment`),
 				},
+				{
+					// An empty string stays in state until the next refresh, so
+					// staging would be created on shared compute and replaced
+					// by the plan after that.
+					Config: config(baseURL, `cluster_id = "dc-1"`, `cluster_id = ""`,
+						`cluster_id = laravel_cloud_environment.production.cluster_id`),
+					ExpectError: regexp.MustCompile(`cluster_id cannot be applied to the existing environment`),
+				},
+			},
+		})
+	})
+
+	t.Run("without a refresh", func(t *testing.T) {
+		_, baseURL := newFakeCloud(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+			Steps: []resource.TestStep{
+				{Config: config(baseURL, "", "", "")},
+				{
+					Config:      config(baseURL, "", `cluster_id = "dc-1"`, ""),
+					ExpectError: refused,
+				},
 			},
 		})
 	})

@@ -193,7 +193,7 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"replaces the environment, because the API takes it only on create. An application's default " +
 					"environment cannot be replaced, so changing its cluster fails the plan.",
 				PlanModifiers: []planmodifier.String{
-					replaceIfConfigurationChanges(),
+					replaceEnvironmentIfConfigurationChanges(),
 				},
 			},
 			"aws_role_arn": schema.StringAttribute{
@@ -485,7 +485,7 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"warns until edge_network_id is set to the new one. An application's default environment cannot be " +
 					"replaced, so changing its edge network here fails the plan.",
 				PlanModifiers: []planmodifier.String{
-					replaceIfConfigurationChanges(),
+					replaceEnvironmentIfConfigurationChanges(),
 				},
 			},
 			"serving_mode": schema.StringAttribute{
@@ -793,15 +793,17 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 				"laravel_cloud_application instead.", wantName, servingModeFromAPI(env).ValueString()))
 		return
 	}
-	// Likewise for the cluster, which an environment can never leave.
-	if adopted && isSet(plan.ClusterID) && !leftUnset(plan.ClusterID) && !plan.ClusterID.Equal(types.StringPointerValue(env.Attributes.ClusterID)) {
+	// Likewise for the cluster. An empty string is right only on shared compute:
+	// it stays in state until the next refresh, and what refers to it would be
+	// created on shared compute too.
+	if adopted && isSet(plan.ClusterID) && plan.ClusterID.ValueString() != types.StringPointerValue(env.Attributes.ClusterID).ValueString() {
 		where := "shared compute"
 		if env.Attributes.ClusterID != nil {
 			where = fmt.Sprintf("cluster %q", *env.Attributes.ClusterID)
 		}
 		resp.Diagnostics.AddAttributeError(path.Root("cluster_id"), "cluster_id cannot be applied to the existing environment",
 			fmt.Sprintf("An environment named %q already exists, on %s, and an environment cannot move to another "+
-				"cluster. Set cluster_id to match, or leave it unset. For the application's default environment, "+
+				"cluster. Set cluster_id to match, or remove it. For the application's default environment, "+
 				"cluster_id on laravel_cloud_application chooses the cluster when the application is created.", wantName, where))
 		return
 	}
@@ -863,6 +865,8 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	setUnknownBoolPtrFromAPI(&plan.UsesPurgeEdgeCacheOnDeploy, env.Attributes.UsesPurgeEdgeCacheOnDeploy)
 	setUnknownSettingsFromAPI(&plan, env)
 	setUnknownDetailsFromAPI(&plan, env)
+	resp.Diagnostics.Append(setNoneReported(ctx, resp.Private, "cluster_id", env.Attributes.ClusterID)...)
+	resp.Diagnostics.Append(setNoneReported(ctx, resp.Private, "edge_network_id", env.Attributes.EdgeNetworkID)...)
 
 	// sleep_timeout is write-only: the API accepts it on PATCH but never
 	// returns it, so there is no value to adopt. Resolve it to null rather
