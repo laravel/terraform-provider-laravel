@@ -378,7 +378,7 @@ func TestDomainSettingsImportLivePlan(t *testing.T) {
 				attrs := seedDomain(map[string]any{"name": "example.com"}, "")
 				verifyDomain(attrs)
 				patchDomain(attrs, map[string]any{"www_redirect": redirect, "wildcard_enabled": true})
-				attrs["www"] = hostStatuses("verified")
+				attrs["www"] = subdomainOf(attrs, "www", "verified")
 				f.objects["domain"] = map[string]map[string]any{"domain-live": attrs}
 				f.parents["domain"] = map[string]string{"domain-live": environmentID}
 			}

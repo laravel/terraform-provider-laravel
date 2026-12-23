@@ -99,6 +99,66 @@ resource "laravel_cloud_domain" "site" {
 `, baseURL, name, extra)
 }
 
+// TestDomainSubdomainDNSRecordsPlan: the records of the www. and wildcard
+// subdomains follow those subdomains, whether they come with the domain or are
+// added to it later.
+func TestDomainSubdomainDNSRecordsPlan(t *testing.T) {
+	const addr = "laravel_cloud_domain.site"
+	records := func(www, wildcard knownvalue.Check) []statecheck.StateCheck {
+		return []statecheck.StateCheck{
+			statecheck.ExpectKnownValue(addr, tfjsonpath.New("www_dns_records"), www),
+			statecheck.ExpectKnownValue(addr, tfjsonpath.New("wildcard_dns_records"), wildcard),
+		}
+	}
+	record := func(kind, name, value string) knownvalue.Check {
+		return knownvalue.ObjectExact(map[string]knownvalue.Check{
+			"type": knownvalue.StringExact(kind), "name": knownvalue.StringExact(name), "value": knownvalue.StringExact(value),
+		})
+	}
+	hostname := func(preVerification, origin knownvalue.Check) knownvalue.Check {
+		return knownvalue.ObjectExact(map[string]knownvalue.Check{
+			"ssl": knownvalue.ListSizeExact(0), "pre_verification": preVerification, "origin": origin,
+			"origin_cname": knownvalue.Null(), "dcv": knownvalue.Null(),
+		})
+	}
+	www := hostname(record("TXT", "_cf-custom-hostname.www.example.com", "www-token"), record("A", "www.example.com", "192.0.2.10"))
+	wildcard := hostname(knownvalue.Null(), record("A", "*.example.com", "192.0.2.10"))
+	const both = `
+  www_redirect     = "www_to_root"
+  wildcard_enabled = true`
+
+	_, baseURL := newFakeCloud(t)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps:                    []resource.TestStep{{Config: domainConfig(baseURL, both), ConfigStateChecks: records(www, wildcard)}},
+	})
+
+	f, baseURL := newFakeCloud(t)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: domainConfig(baseURL, ""), ConfigStateChecks: records(knownvalue.Null(), knownvalue.Null())},
+			{
+				PreConfig: changeDomain(f, verifyDomain),
+				Config:    domainConfig(baseURL, both),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					plancheck.ExpectUnknownValue(addr, tfjsonpath.New("www_dns_records")),
+					plancheck.ExpectUnknownValue(addr, tfjsonpath.New("wildcard_dns_records")),
+				}},
+				ConfigStateChecks: records(www, wildcard),
+			},
+			{
+				PreConfig: changeDomain(f, verifyDomain),
+				Config: domainConfig(baseURL, `
+  www_redirect     = "none"
+  wildcard_enabled = true`),
+				ConfigStateChecks: records(knownvalue.Null(), wildcard),
+			},
+		},
+	})
+}
+
 // TestDomainStateUpgradeV0 covers state written before the single records in
 // dns_records became objects. Version 0 stored them as strings, which no
 // longer fit the schema, so the upgrade must drop dns_records (the next read
@@ -157,8 +217,10 @@ func TestDomainStateUpgradeV0(t *testing.T) {
 	if err := val.As(&attrs); err != nil {
 		t.Fatal(err)
 	}
-	if !attrs["dns_records"].IsNull() {
-		t.Errorf("dns_records = %v, want null", attrs["dns_records"])
+	for _, records := range []string{"dns_records", "www_dns_records", "wildcard_dns_records"} {
+		if !attrs[records].IsNull() {
+			t.Errorf("%s = %v, want null", records, attrs[records])
+		}
 	}
 	var name string
 	if err := attrs["name"].As(&name); err != nil || name != "example.com" {

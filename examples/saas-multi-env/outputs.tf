@@ -6,8 +6,11 @@ output "production_url" {
 # Create these at your DNS provider. Until they exist, hostname_status and
 # ssl_status stay pending and the domain serves nothing.
 output "production_dns_records" {
-  description = "DNS records required for the production domain to verify."
-  value       = laravel_cloud_domain.production.dns_records
+  description = "DNS records required for the production domain and its www. subdomain to verify."
+  value = {
+    domain = laravel_cloud_domain.production.dns_records
+    www    = laravel_cloud_domain.production.www_dns_records
+  }
 }
 
 output "production_domain_action_required" {

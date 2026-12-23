@@ -578,11 +578,15 @@ type DomainAttributes struct {
 	CreatedAt *string           `json:"created_at"`
 }
 
-// DomainHostStatus is the verification state of one hostname of a domain.
+// DomainHostStatus is the verification state of one hostname of a domain, and
+// the records that hostname needs.
 type DomainHostStatus struct {
 	HostnameStatus string `json:"hostname_status"`
 	SSLStatus      string `json:"ssl_status"`
 	OriginStatus   string `json:"origin_status"`
+	// DNSRecords of a wildcard leaves out the record for its certificate: that
+	// is the dcv record of the domain itself.
+	DNSRecords DomainDNSRecords `json:"dns_records"`
 }
 
 // Verified reports whether the hostname, its certificate and its origin are

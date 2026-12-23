@@ -49,6 +49,8 @@ type DomainResourceModel struct {
 	ActionRequired     types.String `tfsdk:"action_required"`
 	LastVerifiedAt     types.String `tfsdk:"last_verified_at"`
 	DNSRecords         types.Object `tfsdk:"dns_records"`
+	WWWDNSRecords      types.Object `tfsdk:"www_dns_records"`
+	WildcardDNSRecords types.Object `tfsdk:"wildcard_dns_records"`
 	CreatedAt          types.String `tfsdk:"created_at"`
 
 	WaitForVerification types.Bool  `tfsdk:"wait_for_verification"`
@@ -178,37 +180,13 @@ func (r *DomainResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Computed:    true,
 				Description: "When the domain was last successfully verified.",
 			},
-			"dns_records": schema.SingleNestedAttribute{
-				Computed: true,
-				Description: "The DNS records that must exist for this domain to verify and " +
-					"serve traffic. Use these to create the records at your DNS provider.",
-				Attributes: map[string]schema.Attribute{
-					"ssl": schema.ListNestedAttribute{
-						Computed:    true,
-						Description: "Records required for SSL certificate issuance.",
-						NestedObject: schema.NestedAttributeObject{
-							Attributes: map[string]schema.Attribute{
-								"type": schema.StringAttribute{
-									Computed:    true,
-									Description: "Record type (CNAME or TXT).",
-								},
-								"name": schema.StringAttribute{
-									Computed:    true,
-									Description: "Record name.",
-								},
-								"value": schema.StringAttribute{
-									Computed:    true,
-									Description: "Record value.",
-								},
-							},
-						},
-					},
-					"pre_verification": domainDNSRecordAttribute("TXT record used for pre-verification."),
-					"origin":           domainDNSRecordAttribute("A record pointing the domain at its origin."),
-					"origin_cname":     domainDNSRecordAttribute("CNAME record pointing the domain at its origin."),
-					"dcv":              domainDNSRecordAttribute("CNAME record for domain control validation."),
-				},
-			},
+			"dns_records": domainDNSRecordsAttribute("The DNS records that must exist for this domain to verify and " +
+				"serve traffic. Use these to create the records at your DNS provider."),
+			"www_dns_records": domainDNSRecordsAttribute("The DNS records that must exist for the domain's www. subdomain " +
+				"to verify and serve traffic. Null when the domain has no www. subdomain."),
+			"wildcard_dns_records": domainDNSRecordsAttribute("The DNS records that must exist for the domain's wildcard " +
+				"subdomain to serve traffic. Its certificate also needs the dcv record in dns_records, when there is one. " +
+				"Null when the domain has no wildcard."),
 			"downtime": schema.BoolAttribute{
 				Computed:    true,
 				Description: "Whether attaching the domain incurs downtime.",
@@ -219,8 +197,8 @@ func (r *DomainResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 			"wait_for_verification": schema.BoolAttribute{
 				Optional: true,
 				Description: "Whether apply waits for the domain to verify, asking Laravel Cloud to check its DNS " +
-					"records once a minute, for up to verification_timeout minutes. Create the records in dns_records " +
-					"first, for example from a previous apply. A domain that does not verify in time is kept, with a " +
+					"records once a minute, for up to verification_timeout minutes. Create the records in dns_records, " +
+					"www_dns_records and wildcard_dns_records first, for example from a previous apply. A domain that does not verify in time is kept, with a " +
 					"warning. Setting it on an existing domain waits on the next apply, and so does changing www_redirect or " +
 					"wildcard_enabled while it is set.",
 			},
@@ -484,6 +462,8 @@ func mapDomainToState(d *client.DomainData, state *DomainResourceModel) {
 	state.ActionRequired = types.StringPointerValue(d.Attributes.ActionRequired)
 	state.LastVerifiedAt = types.StringPointerValue(d.Attributes.LastVerifiedAt)
 	state.DNSRecords = domainDNSRecordsObject(d.Attributes.DNSRecords)
+	state.WWWDNSRecords = subdomainDNSRecordsObject(d.Attributes.WWW)
+	state.WildcardDNSRecords = subdomainDNSRecordsObject(d.Attributes.Wildcard)
 	state.CreatedAt = types.StringPointerValue(d.Attributes.CreatedAt)
 	if state.WWWRedirect.IsUnknown() {
 		state.WWWRedirect = readWWWRedirect(d.Attributes, types.StringNull())
@@ -511,6 +491,40 @@ var domainDNSRecordsAttrTypes = map[string]attr.Type{
 	"origin":           types.ObjectType{AttrTypes: domainDNSRecordAttrTypes},
 	"origin_cname":     types.ObjectType{AttrTypes: domainDNSRecordAttrTypes},
 	"dcv":              types.ObjectType{AttrTypes: domainDNSRecordAttrTypes},
+}
+
+// domainDNSRecordsAttribute is the schema for the records one hostname needs.
+func domainDNSRecordsAttribute(description string) schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Computed:    true,
+		Description: description,
+		Attributes: map[string]schema.Attribute{
+			"ssl": schema.ListNestedAttribute{
+				Computed:    true,
+				Description: "Records required for SSL certificate issuance.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"type": schema.StringAttribute{
+							Computed:    true,
+							Description: "Record type (CNAME or TXT).",
+						},
+						"name": schema.StringAttribute{
+							Computed:    true,
+							Description: "Record name.",
+						},
+						"value": schema.StringAttribute{
+							Computed:    true,
+							Description: "Record value.",
+						},
+					},
+				},
+			},
+			"pre_verification": domainDNSRecordAttribute("TXT record used for pre-verification."),
+			"origin":           domainDNSRecordAttribute("A record pointing the domain at its origin."),
+			"origin_cname":     domainDNSRecordAttribute("CNAME record pointing the domain at its origin."),
+			"dcv":              domainDNSRecordAttribute("CNAME record for domain control validation."),
+		},
+	}
 }
 
 // domainDNSRecordAttribute is the schema for one of the single records in
@@ -549,6 +563,14 @@ func domainDNSRecordObject(r *client.DomainDNSRecord) types.Object {
 		return types.ObjectNull(domainDNSRecordAttrTypes)
 	}
 	return obj
+}
+
+// subdomainDNSRecordsObject is null when the domain has no such subdomain.
+func subdomainDNSRecordsObject(h *client.DomainHostStatus) types.Object {
+	if h == nil {
+		return types.ObjectNull(domainDNSRecordsAttrTypes)
+	}
+	return domainDNSRecordsObject(h.DNSRecords)
 }
 
 // domainDNSRecordsObject converts the API's dns_records payload into the

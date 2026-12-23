@@ -140,8 +140,8 @@ resource "laravel_cloud_domain" "production" {
   www_redirect        = "www_to_root"
   cloudflare_strategy = "none"
 
-  # Read dns_records off this resource to see exactly what to create at your
-  # DNS provider. See outputs.tf.
+  # Read dns_records and www_dns_records off this resource to see exactly what
+  # to create at your DNS provider. See outputs.tf.
 }
 
 resource "laravel_cloud_environment_variables" "production" {
