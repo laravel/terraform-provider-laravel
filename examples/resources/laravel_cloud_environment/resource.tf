@@ -56,8 +56,14 @@ resource "laravel_cloud_environment" "production" {
   response_headers_hsts_max_age = 31536000
 }
 
-# A staging environment that deploys the develop branch and asks search
-# engines not to index it.
+variable "staging_password" {
+  type      = string
+  sensitive = true
+}
+
+# A staging environment that deploys the develop branch, asks search engines
+# not to index it, and lets visitors in only with the username admin and a
+# password.
 resource "laravel_cloud_environment" "staging" {
   application_id = laravel_cloud_application.example.id
   name           = "staging"
@@ -68,6 +74,13 @@ resource "laravel_cloud_environment" "staging" {
   uses_push_to_deploy = true
 
   response_headers_robots_tag = "noindex, nofollow"
+
+  # Terraform 1.11 or later: the password is sent but never stored in state.
+  # Bump the version to send a new one. Earlier versions can use
+  # http_basic_auth_password, which is kept in state.
+  uses_http_basic_auth                = true
+  http_basic_auth_password_wo         = var.staging_password
+  http_basic_auth_password_wo_version = 1
 }
 
 # Private Cloud: an environment on a dedicated cluster whose application uses

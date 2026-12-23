@@ -182,7 +182,11 @@ type EnvironmentAttributes struct {
 	// false.
 	UsesVanityDomain           *bool `json:"uses_vanity_domain,omitempty"`
 	UsesPurgeEdgeCacheOnDeploy *bool `json:"uses_purge_edge_cache_on_deploy,omitempty"`
-	UsesOctane                 bool  `json:"uses_octane"`
+	// UsesReadOnlyBuildToken and UsesHTTPBasicAuth are nil when not reported.
+	// The basic auth password never is.
+	UsesReadOnlyBuildToken *bool `json:"uses_read_only_build_token,omitempty"`
+	UsesHTTPBasicAuth      *bool `json:"uses_http_basic_auth,omitempty"`
+	UsesOctane             bool  `json:"uses_octane"`
 	// UsesHibernation is whether sleep mode is on. The backend turns it off,
 	// and still answers 200, when sleep_timeout is sent for an instance size
 	// that cannot hibernate. Nil when not reported.
@@ -379,6 +383,12 @@ type UpdateEnvironmentRequest struct {
 	HibernationWakeUpInterval *NullableInt `json:"hibernation_wake_up_interval,omitempty"`
 	// NightwatchToken null disconnects Nightwatch.
 	NightwatchToken *NullableString `json:"nightwatch_token,omitempty"`
+	// UsesReadOnlyBuildToken is refused for a repository that is not on GitHub.
+	UsesReadOnlyBuildToken *bool `json:"uses_read_only_build_token,omitempty"`
+	// HTTPBasicAuthPassword must be sent when UsesHTTPBasicAuth is true, and
+	// cannot be sent otherwise.
+	UsesHTTPBasicAuth     *bool   `json:"uses_http_basic_auth,omitempty"`
+	HTTPBasicAuthPassword *string `json:"http_basic_auth_password,omitempty"`
 	// AwsRoleArn null removes the role. Only environment update takes it.
 	AwsRoleArn *NullableString `json:"aws_role_arn,omitempty"`
 	// FilesystemKeys replaces every bucket attachment; an empty list detaches

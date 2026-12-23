@@ -164,10 +164,11 @@ func TestAccEnvironmentResource_vanityDomain(t *testing.T) {
 	})
 }
 
-// TestAccEnvironmentResource_readBack covers color, timeout and
-// shutdown_timeout, which the API reports. An unset shutdown_timeout
-// takes the API's value, and a change made outside Terraform shows in the next
-// plan and is put back. It also reads the deploy hook URL.
+// TestAccEnvironmentResource_readBack covers color, timeout, shutdown_timeout,
+// uses_read_only_build_token and uses_http_basic_auth, which the API reports.
+// An unset shutdown_timeout takes the API's value, and a change made outside
+// Terraform shows in the next plan and is put back. It also reads the deploy
+// hook URL. The organization's plan must have HTTP basic authentication.
 func TestAccEnvironmentResource_readBack(t *testing.T) {
 	appName := testAccName()
 	var envID string
@@ -181,6 +182,8 @@ func TestAccEnvironmentResource_readBack(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("laravel_cloud_environment.test", "color", "red"),
 					resource.TestCheckResourceAttr("laravel_cloud_environment.test", "timeout", "30"),
+					resource.TestCheckResourceAttr("laravel_cloud_environment.test", "uses_read_only_build_token", "false"),
+					resource.TestCheckResourceAttr("laravel_cloud_environment.test", "uses_http_basic_auth", "true"),
 					// Unset, so it is the platform default rather than null.
 					resource.TestCheckResourceAttr("laravel_cloud_environment.test", "shutdown_timeout", "30"),
 					resource.TestMatchResourceAttr("laravel_cloud_environment.test", "deploy_hook_url", regexp.MustCompile(`^https://`)),
@@ -190,12 +193,18 @@ func TestAccEnvironmentResource_readBack(t *testing.T) {
 					},
 				),
 			},
-			// The dashboard changes color and timeout: the plan must notice.
+			// Everything the API reports is what the configuration says.
+			{
+				Config:   testAccEnvironmentReadBackConfig(appName),
+				PlanOnly: true,
+			},
+			// The dashboard changes these settings: the plan must notice.
 			{
 				PreConfig: func() {
-					color, timeout := "green", 45
-					if _, err := testAccClient().UpdateEnvironment(context.Background(), envID,
-						client.UpdateEnvironmentRequest{Color: &color, Timeout: &timeout}); err != nil {
+					color, timeout, on, off := "green", 45, true, false
+					if _, err := testAccClient().UpdateEnvironment(context.Background(), envID, client.UpdateEnvironmentRequest{
+						Color: &color, Timeout: &timeout, UsesReadOnlyBuildToken: &on, UsesHTTPBasicAuth: &off,
+					}); err != nil {
 						t.Fatalf("changing the environment outside Terraform: %v", err)
 					}
 				},
@@ -208,13 +217,23 @@ func TestAccEnvironmentResource_readBack(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("laravel_cloud_environment.test", "color", "red"),
 					resource.TestCheckResourceAttr("laravel_cloud_environment.test", "timeout", "30"),
+					func(*terraform.State) error {
+						env, err := testAccClient().GetEnvironment(context.Background(), envID)
+						if err != nil {
+							return err
+						}
+						if !reportsBool(env.Attributes.UsesReadOnlyBuildToken, false) || !reportsBool(env.Attributes.UsesHTTPBasicAuth, true) {
+							return fmt.Errorf("the read-only build token or HTTP basic authentication was not put back")
+						}
+						return nil
+					},
 				),
 			},
 			{
 				ResourceName:            "laravel_cloud_environment.test",
 				ImportState:             true,
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"application_id", "branch", "php_version"},
+				ImportStateVerifyIgnore: []string{"application_id", "branch", "php_version", "http_basic_auth_password"},
 			},
 		},
 	})
@@ -537,7 +556,10 @@ resource "laravel_cloud_environment" "test" {
   color          = "red"
   timeout        = 30
 
-  uses_deploy_hook = true
+  uses_deploy_hook           = true
+  uses_read_only_build_token = false
+  uses_http_basic_auth       = true
+  http_basic_auth_password   = "acceptance-test"
 }
 `, appName, testAccRepository(), testAccBranch())
 }

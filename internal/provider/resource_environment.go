@@ -27,10 +27,11 @@ import (
 )
 
 var (
-	_ resource.Resource                 = &EnvironmentResource{}
-	_ resource.ResourceWithUpgradeState = &EnvironmentResource{}
-	_ resource.ResourceWithImportState  = &EnvironmentResource{}
-	_ resource.ResourceWithModifyPlan   = &EnvironmentResource{}
+	_ resource.Resource                   = &EnvironmentResource{}
+	_ resource.ResourceWithUpgradeState   = &EnvironmentResource{}
+	_ resource.ResourceWithImportState    = &EnvironmentResource{}
+	_ resource.ResourceWithModifyPlan     = &EnvironmentResource{}
+	_ resource.ResourceWithValidateConfig = &EnvironmentResource{}
 )
 
 type EnvironmentResource struct {
@@ -81,6 +82,11 @@ type EnvironmentResourceModel struct {
 	NightwatchToken                      types.String         `tfsdk:"nightwatch_token"`
 	NightwatchTokenWO                    types.String         `tfsdk:"nightwatch_token_wo"`
 	NightwatchTokenWOVersion             types.Int64          `tfsdk:"nightwatch_token_wo_version"`
+	UsesReadOnlyBuildToken               types.Bool           `tfsdk:"uses_read_only_build_token"`
+	UsesHTTPBasicAuth                    types.Bool           `tfsdk:"uses_http_basic_auth"`
+	HTTPBasicAuthPassword                types.String         `tfsdk:"http_basic_auth_password"`
+	HTTPBasicAuthPasswordWO              types.String         `tfsdk:"http_basic_auth_password_wo"`
+	HTTPBasicAuthPasswordWOVersion       types.Int64          `tfsdk:"http_basic_auth_password_wo_version"`
 	FilesystemKeys                       []FilesystemKeyModel `tfsdk:"filesystem_keys"`
 	ResponseHeadersFrame                 types.String         `tfsdk:"response_headers_frame"`
 	ResponseHeadersContentType           types.String         `tfsdk:"response_headers_content_type"`
@@ -572,6 +578,62 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					int64validator.AlsoRequires(path.MatchRoot("nightwatch_token_wo")),
 				},
 			},
+			"uses_read_only_build_token": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Description: "Whether builds clone the repository with a read-only GitHub token, which can read the " +
+					"repositories of the same GitHub account or organization and cannot push. Only for GitHub " +
+					"repositories. Applies on the next deployment. Leave unset to keep what Laravel Cloud has, which " +
+					"is on for a new environment that deploys from GitHub.",
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"uses_http_basic_auth": schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Description: "Whether visitors must sign in with HTTP basic authentication, with the username admin and " +
+					"the password in http_basic_auth_password or http_basic_auth_password_wo, one of which is " +
+					"required when true. Not available on every plan. Applies on the next deployment. Leave unset to " +
+					"keep what Laravel Cloud has: removing it leaves HTTP basic authentication on, and false turns it off.",
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
+			},
+			"http_basic_auth_password": schema.StringAttribute{
+				Optional:  true,
+				Sensitive: true,
+				Description: "HTTP basic authentication password: 5-32 characters, without a colon or whitespace at " +
+					"either end. Needs uses_http_basic_auth = true. The API never reports it back, so a password changed outside " +
+					"Terraform is not detected, and the first apply after an import sends it again. It is stored in " +
+					"Terraform state; with Terraform 1.11 or later, use http_basic_auth_password_wo instead to keep " +
+					"it out of state.",
+				Validators: []validator.String{
+					stringvalidator.UTF8LengthBetween(5, 32),
+					stringvalidator.ConflictsWith(path.MatchRoot("http_basic_auth_password_wo")),
+				},
+			},
+			"http_basic_auth_password_wo": schema.StringAttribute{
+				Optional:  true,
+				Sensitive: true,
+				WriteOnly: true,
+				Description: "HTTP basic authentication password as a write-only argument (Terraform 1.11 or later): it " +
+					"is sent and never stored in plan or state. Because Terraform cannot see it change, it is sent " +
+					"only when HTTP basic authentication is turned on and when http_basic_auth_password_wo_version " +
+					"changes; bump the version to change the password.",
+				Validators: []validator.String{
+					stringvalidator.UTF8LengthBetween(5, 32),
+					stringvalidator.AlsoRequires(path.MatchRoot("http_basic_auth_password_wo_version")),
+				},
+			},
+			"http_basic_auth_password_wo_version": schema.Int64Attribute{
+				Optional: true,
+				Description: "Version of http_basic_auth_password_wo. Changing it sends the current " +
+					"http_basic_auth_password_wo.",
+				Validators: []validator.Int64{
+					int64validator.AlsoRequires(path.MatchRoot("http_basic_auth_password_wo")),
+				},
+			},
 			"filesystem_keys": schema.ListNestedAttribute{
 				Optional: true,
 				Description: "Object storage buckets attached to the environment, each through one of its access keys " +
@@ -926,7 +988,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		}
 	}
 	patchReq := buildEnvironmentUpdateFromDiff(origPlan, env, adopted)
-	if wo, d := nightwatchTokenWO(ctx, req.Config); d.HasError() {
+	if wo, d := writeOnlyString(ctx, req.Config, "nightwatch_token_wo"); d.HasError() {
 		resp.Diagnostics.Append(d...)
 		return
 	} else if !wo.IsNull() {
@@ -934,6 +996,14 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 			patchReq = &client.UpdateEnvironmentRequest{}
 		}
 		patchReq.NightwatchToken = nullableStringRequest(wo)
+	}
+	if wo, d := writeOnlyString(ctx, req.Config, "http_basic_auth_password_wo"); d.HasError() {
+		resp.Diagnostics.Append(d...)
+		return
+	} else {
+		var reported EnvironmentResourceModel
+		mapDetailsToState(env, &reported)
+		patchReq = withHTTPBasicAuth(patchReq, origPlan, reported, wo)
 	}
 	if patchReq != nil {
 		patched, err := updateEnvironmentWhenReady(ctx, r.client, env.ID, *patchReq)
@@ -1237,11 +1307,11 @@ func (r *EnvironmentResource) Read(ctx context.Context, req resource.ReadRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// nightwatchTokenWO reads the write-only token, which only the configuration
+// writeOnlyString reads a write-only attribute, which only the configuration
 // carries.
-func nightwatchTokenWO(ctx context.Context, config tfsdk.Config) (types.String, diag.Diagnostics) {
+func writeOnlyString(ctx context.Context, config tfsdk.Config, attribute string) (types.String, diag.Diagnostics) {
 	var wo types.String
-	d := config.GetAttribute(ctx, path.Root("nightwatch_token_wo"), &wo)
+	d := config.GetAttribute(ctx, path.Root(attribute), &wo)
 	if wo.IsUnknown() {
 		wo = types.StringNull()
 	}
@@ -1266,6 +1336,8 @@ const (
 func dropUnconfirmedSettings(env *client.EnvironmentData, state *EnvironmentResourceModel) {
 	state.NightwatchToken = types.StringNull()
 	state.NightwatchTokenWOVersion = types.Int64Null()
+	state.HTTPBasicAuthPassword = types.StringNull()
+	state.HTTPBasicAuthPasswordWOVersion = types.Int64Null()
 	if !env.Relationships.BucketKeys.Reported() {
 		state.FilesystemKeys = nil
 	}
@@ -1278,6 +1350,12 @@ func dropUnconfirmedSettings(env *client.EnvironmentData, state *EnvironmentReso
 	}
 	if a.UsesPurgeEdgeCacheOnDeploy == nil {
 		state.UsesPurgeEdgeCacheOnDeploy = types.BoolNull()
+	}
+	if a.UsesReadOnlyBuildToken == nil {
+		state.UsesReadOnlyBuildToken = types.BoolNull()
+	}
+	if a.UsesHTTPBasicAuth == nil {
+		state.UsesHTTPBasicAuth = types.BoolNull()
 	}
 	if a.Color == nil {
 		state.Color = types.StringNull()
@@ -1370,7 +1448,7 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 	// removed. It goes after the state diff so that switching from
 	// nightwatch_token sends the new token rather than clearing it.
 	if !plan.NightwatchTokenWOVersion.Equal(state.NightwatchTokenWOVersion) {
-		wo, d := nightwatchTokenWO(ctx, req.Config)
+		wo, d := writeOnlyString(ctx, req.Config, "nightwatch_token_wo")
 		resp.Diagnostics.Append(d...)
 		if resp.Diagnostics.HasError() {
 			return
@@ -1382,6 +1460,12 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 			updateReq.NightwatchToken = nullableStringRequest(wo)
 		}
 	}
+	basicAuthWO, d := writeOnlyString(ctx, req.Config, "http_basic_auth_password_wo")
+	resp.Diagnostics.Append(d...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	updateReq = withHTTPBasicAuth(updateReq, plan, state, basicAuthWO)
 	if updateReq == nil {
 		// Nothing else changed — just keep state as-is.
 		if plan.DeployHookURL.IsUnknown() {
@@ -1660,6 +1744,10 @@ func buildEnvironmentUpdateFromStateDiff(plan, state EnvironmentResourceModel) *
 	if !plan.UsesPurgeEdgeCacheOnDeploy.Equal(state.UsesPurgeEdgeCacheOnDeploy) {
 		v := plan.UsesPurgeEdgeCacheOnDeploy.ValueBool()
 		req.UsesPurgeEdgeCacheOnDeploy = &v
+		hasUpdates = true
+	}
+	if !plan.UsesReadOnlyBuildToken.Equal(state.UsesReadOnlyBuildToken) {
+		req.UsesReadOnlyBuildToken = plan.UsesReadOnlyBuildToken.ValueBoolPointer()
 		hasUpdates = true
 	}
 	if !databaseID(plan).Equal(databaseID(state)) {
@@ -1968,6 +2056,10 @@ func buildEnvironmentUpdateFromDiff(plan EnvironmentResourceModel, env *client.E
 		!reportsBool(env.Attributes.UsesPurgeEdgeCacheOnDeploy, v.ValueBool()) {
 		b := v.ValueBool()
 		req.UsesPurgeEdgeCacheOnDeploy = &b
+		hasUpdates = true
+	}
+	if v := plan.UsesReadOnlyBuildToken; isSet(v) && !reportsBool(env.Attributes.UsesReadOnlyBuildToken, v.ValueBool()) {
+		req.UsesReadOnlyBuildToken = v.ValueBoolPointer()
 		hasUpdates = true
 	}
 	if addSettingsFromCreateDiff(&req, plan, env) {
