@@ -14,8 +14,9 @@ import (
 
 // ValidateConfig turns the API's rules for HTTP basic authentication into
 // plan-time errors. A value that is unknown here may still turn out null, so
-// it counts neither as set nor as missing. Terraform validates again during
-// apply, before anything is sent, so it is still checked.
+// it counts neither as set nor as missing. Terraform validates again when it
+// applies a change to the environment, before anything is sent, and otherwise in
+// the next plan.
 //
 // Errors about a password are not attached to its attribute: Terraform would
 // print that line of the configuration, with a password written inline.

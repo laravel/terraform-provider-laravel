@@ -18,12 +18,14 @@ var (
 // secretValidator checks a secret with two attributes: attribute, which state
 // keeps, and the write-only attribute_wo, which needs attribute_wo_version. A
 // value that is unknown here may still turn out null, so it counts neither as
-// set nor as missing. Terraform validates again during apply, before anything
-// is sent, so it is still checked.
+// set nor as missing. Terraform validates again when it applies a change to the
+// resource, before anything is sent, and otherwise in the next plan.
 //
 // The errors are not attached to an attribute: Terraform would print that line
 // of the configuration, with a secret written inline. Schema validators always
-// attach theirs, so the two attributes have none.
+// attach theirs, so the two attributes have none. Terraform prints the first
+// line of the resource instead, which still holds the secret in a .tf.json file
+// written on one line.
 type secretValidator struct {
 	attribute string
 	// required refuses a configuration that sets neither attribute.
