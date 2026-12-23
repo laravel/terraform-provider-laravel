@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -412,5 +413,39 @@ func TestEnvironmentAwsRoleDecoding(t *testing.T) {
 					a.AwsRoleArn.Reported, role, policy, tc.reported, tc.role, tc.trustPolicy)
 			}
 		})
+	}
+}
+
+// With a key attached under several disks, the API sends the list as an object
+// with numeric keys.
+func TestBucketKeysUnmarshal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body     string
+		want     []string
+		reported bool
+	}{
+		"list":        {`{"data": [{"id": "b", "meta": {"disk": "x"}}, {"id": "a", "meta": {"disk": "y"}}]}`, []string{"b x", "a y"}, true},
+		"empty":       {`{"data": []}`, nil, true},
+		"with gaps":   {`{"data": {"0": {"id": "b", "meta": {"disk": "x"}}, "10": {"id": "c", "meta": {"disk": "z"}}, "2": {"id": "a", "meta": {"disk": "y"}}}}`, []string{"b x", "a y", "c z"}, true},
+		"null":        {`{"data": null}`, nil, false},
+		"without one": {`{}`, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var rel EnvironmentRelationships
+			if err := json.Unmarshal([]byte(`{"bucketKeys": `+tc.body+`}`), &rel); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, k := range rel.BucketKeys.Data {
+				got = append(got, k.ID+" "+k.Meta.Disk)
+			}
+			if !slices.Equal(got, tc.want) || rel.BucketKeys.Reported() != tc.reported {
+				t.Errorf("got %v, reported %t; want %v, %t", got, rel.BucketKeys.Reported(), tc.want, tc.reported)
+			}
+		})
+	}
+	var rel EnvironmentRelationships
+	if err := json.Unmarshal([]byte(`{"bucketKeys": {"data": "x"}}`), &rel); err == nil {
+		t.Error("a string is neither a list nor an object, want an error")
 	}
 }

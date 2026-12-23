@@ -27,9 +27,10 @@ import (
 )
 
 var (
-	_ resource.Resource                = &EnvironmentResource{}
-	_ resource.ResourceWithImportState = &EnvironmentResource{}
-	_ resource.ResourceWithModifyPlan  = &EnvironmentResource{}
+	_ resource.Resource                 = &EnvironmentResource{}
+	_ resource.ResourceWithUpgradeState = &EnvironmentResource{}
+	_ resource.ResourceWithImportState  = &EnvironmentResource{}
+	_ resource.ResourceWithModifyPlan   = &EnvironmentResource{}
 )
 
 type EnvironmentResource struct {
@@ -117,6 +118,7 @@ func (r *EnvironmentResource) Metadata(_ context.Context, req resource.MetadataR
 
 func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		Version: readBackSchemaVersion,
 		Description: "Manages a Laravel Cloud environment. If this is the name of the application's default " +
 			"environment, which Laravel Cloud creates with the application, Terraform takes that environment over " +
 			"instead of creating another. Any other existing environment with this name must be imported: creating " +
@@ -484,12 +486,15 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			},
 			"edge_network_id": schema.StringAttribute{
 				Optional: true,
-				Description: "Dedicated edge network to create the environment in (see the laravel_cloud_edge_networks " +
-					"data source). Only for organizations with a dedicated edge network. " +
-					"The API never reports it back, so the first plan after an import shows it being added; applying that plan only records the value.",
+				Computed: true,
+				Description: "Edge network the environment serves traffic through (see the laravel_cloud_edge_networks " +
+					"data source). Only organizations with a dedicated edge network can choose one; leave unset for the " +
+					"organization's default. Changing it replaces the environment, because the API takes it only on " +
+					"create. An environment moved to another edge network in the dashboard is not replaced: the plan " +
+					"warns until edge_network_id is set to the new one. An application's default environment cannot be " +
+					"replaced, so changing its edge network here fails the plan.",
 				PlanModifiers: []planmodifier.String{
-					requiresReplaceUnlessImported(),
-					warnIfNotReported(),
+					replaceIfConfigurationChanges(),
 				},
 			},
 			"serving_mode": schema.StringAttribute{
@@ -580,8 +585,9 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Optional: true,
 				Description: "Object storage buckets attached to the environment, each through one of its access keys " +
 					"and under a disk name. This list replaces every attachment: an empty list detaches all buckets, " +
-					"and so does removing the attribute once set. Write-only: the API never reports the " +
-					"attachments back, so changes made outside Terraform are not detected.",
+					"and so does removing the attribute once set. Attachments changed outside Terraform show in the " +
+					"next plan; left unset, they are not managed, and an import leaves them unset. Reading them " +
+					"back needs a token that may view the buckets.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
 						"key_id": schema.StringAttribute{
@@ -779,7 +785,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 
 	// An adopted environment already lives wherever it was created; the edge
 	// network is chosen only on create.
-	if adopted && !plan.EdgeNetworkID.IsNull() {
+	if adopted && isSet(plan.EdgeNetworkID) && !leftUnset(plan.EdgeNetworkID) && !plan.EdgeNetworkID.Equal(types.StringPointerValue(env.Attributes.EdgeNetworkID)) {
 		resp.Diagnostics.AddWarning(
 			"edge_network_id not applied to the existing environment",
 			fmt.Sprintf("An environment named %q already existed and was adopted instead of created, so edge_network_id "+
@@ -822,7 +828,9 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		if isSet(plan.ClusterID) {
 			createReq.ClusterID = plan.ClusterID.ValueStringPointer()
 		}
-		createReq.EdgeNetworkID = plan.EdgeNetworkID.ValueStringPointer()
+		if isSet(plan.EdgeNetworkID) {
+			createReq.EdgeNetworkID = plan.EdgeNetworkID.ValueStringPointer()
+		}
 
 		created, err := createEnvironment(ctx, r.client, appID, createReq)
 		if err != nil {
@@ -1207,6 +1215,7 @@ func (r *EnvironmentResource) Read(ctx context.Context, req resource.ReadRequest
 	}
 
 	mapEnvironmentToState(env, &state)
+	resp.Diagnostics.Append(readCreateOnly(ctx, resp.Private, "edge_network_id", &state.EdgeNetworkID, env.Attributes.EdgeNetworkID)...)
 	resp.Diagnostics.Append(setPostDeployUnavailable(ctx, resp.Private, env)...)
 	// Settings that never reached the API after create are dropped from state,
 	// so the next plan shows them being added and sends them.
@@ -1261,7 +1270,9 @@ const (
 func dropUnconfirmedSettings(env *client.EnvironmentData, state *EnvironmentResourceModel) {
 	state.NightwatchToken = types.StringNull()
 	state.NightwatchTokenWOVersion = types.Int64Null()
-	state.FilesystemKeys = nil
+	if !env.Relationships.BucketKeys.Reported() {
+		state.FilesystemKeys = nil
+	}
 	state.PHPVersion = types.StringNull()
 	state.SleepTimeout = types.Int64Null()
 
@@ -1528,6 +1539,10 @@ func (r *EnvironmentResource) isDefaultEnvironment(ctx context.Context, state En
 	return app.Relationships.DefaultEnvironment.RelatedID() == state.ID.ValueString(), appID, nil
 }
 
+func (r *EnvironmentResource) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	return upgradeUnchangedState(ctx, r)
+}
+
 func (r *EnvironmentResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 	if resp.Diagnostics.HasError() {
@@ -1735,21 +1750,27 @@ func (r *EnvironmentResource) ModifyPlan(ctx context.Context, req resource.Modif
 	)
 }
 
-// refuseDefaultEnvironmentReplacement fails the plan when a serving_mode or
-// cluster_id change would replace an application's default environment within
-// the same application. Laravel Cloud cannot delete that environment, so the
-// replacement's delete would only drop it from state, and the create would
-// then find it again, still served the old way or on the old cluster, and
-// fail: the apply would end with the environment no longer in state. When the
+// refuseDefaultEnvironmentReplacement fails the plan when a serving_mode,
+// cluster_id or edge_network_id change would replace an application's default
+// environment within the same application. Laravel Cloud cannot delete that
+// environment, so the replacement's delete would only drop it from state, and
+// the create would then find it again as it was: with another serving mode or
+// cluster it fails, and the apply ends with the environment no longer in
+// state, and another edge network is not applied. When the
 // application is replaced too, its application_id is unknown at plan time and
 // Cloud creates a new default environment, so nothing is refused. The API is
 // asked only when one of them changes.
 func (r *EnvironmentResource) refuseDefaultEnvironmentReplacement(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	var planServing, stateServing, configCluster, stateCluster types.String
+	var planServing, stateServing, configCluster, stateCluster, configEdge, planEdge, stateEdge types.String
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("serving_mode"), &planServing)...)
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("serving_mode"), &stateServing)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("cluster_id"), &configCluster)...)
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("cluster_id"), &stateCluster)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("edge_network_id"), &configEdge)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("edge_network_id"), &planEdge)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("edge_network_id"), &stateEdge)...)
+	noEdgeReported, diags := noneReported(ctx, req.Private, "edge_network_id")
+	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() || r.client == nil {
 		return
 	}
@@ -1767,6 +1788,18 @@ func (r *EnvironmentResource) refuseDefaultEnvironmentReplacement(ctx context.Co
 			keep = fmt.Sprintf("Keep cluster_id = %q", stateCluster.ValueString())
 		}
 		if configCluster.IsUnknown() {
+			keep = "Its value is known only after apply, which replaces the environment even if it turns out the same. " + keep
+		}
+	case !leftUnset(configEdge) && !planEdge.Equal(stateEdge) && (!leftUnset(stateEdge) || noEdgeReported):
+		// The plan still differs from state only when the attribute replaces
+		// the environment, see replaceIfConfigurationChanges.
+		attribute = "edge_network_id"
+		keep = "Remove edge_network_id"
+		if !leftUnset(stateEdge) {
+			keep = fmt.Sprintf("Keep edge_network_id = %q", stateEdge.ValueString())
+		}
+		keep += " (to move the environment, change its edge network in the dashboard, then set edge_network_id to match)"
+		if configEdge.IsUnknown() {
 			keep = "Its value is known only after apply, which replaces the environment even if it turns out the same. " + keep
 		}
 	default:
@@ -2000,6 +2033,7 @@ func mapEnvironmentToState(env *client.EnvironmentData, state *EnvironmentResour
 	}
 	readAttachment(&state.CacheID, env.Relationships.Cache)
 	readAttachment(&state.WebsocketApplicationID, env.Relationships.WebsocketApplication)
+	readFilesystemKeys(&state.FilesystemKeys, env.Relationships.BucketKeys)
 	// Like the attachments, the AWS role is followed only once Terraform
 	// manages it: a role set elsewhere is never adopted, so leaving the
 	// attribute unset never plans to remove it. A response without the role,

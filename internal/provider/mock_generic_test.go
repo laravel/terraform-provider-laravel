@@ -132,6 +132,17 @@ func (s crudSpec) withoutCreateOnly(attrs map[string]any) map[string]any {
 	return out
 }
 
+// reported returns attrs without the attributes hideCreateOnly leaves out.
+func (f *fakeCloud) reported(s crudSpec, attrs map[string]any) map[string]any {
+	if !f.hideCreateOnly || (s.typeName != "cache" && s.typeName != clusterType) {
+		return attrs
+	}
+	out := cloneMap(attrs)
+	delete(out, "cluster_id")
+	delete(out, "version")
+	return out
+}
+
 // registerCRUD wires a crudSpec's handlers onto the mux.
 func (f *fakeCloud) registerCRUD(mux *http.ServeMux, s crudSpec) {
 	create := f.genCreate(s)
@@ -211,7 +222,7 @@ func (f *fakeCloud) genCreate(s crudSpec) http.HandlerFunc {
 		if s.createRespID != nil {
 			respID = s.createRespID(id, parentID)
 		}
-		writeJSON(w, http.StatusCreated, jsonAPIObject(respID, s.typeName, attrs))
+		writeJSON(w, http.StatusCreated, jsonAPIObject(respID, s.typeName, f.reported(s, attrs)))
 	}
 }
 
@@ -266,7 +277,7 @@ func (f *fakeCloud) genPatch(s crudSpec) http.HandlerFunc {
 		if s.afterPatch != nil {
 			s.afterPatch(f, id)
 		}
-		writeJSON(w, http.StatusOK, jsonAPIObject(id, s.typeName, attrs))
+		writeJSON(w, http.StatusOK, jsonAPIObject(id, s.typeName, f.reported(s, attrs)))
 	}
 }
 
@@ -388,7 +399,7 @@ func relationshipTo(name, parentType, parentID string) map[string]any {
 // dataWithParent is jsonAPIData plus the parent relationship the real API
 // reports, when the spec declares one.
 func (f *fakeCloud) dataWithParent(s crudSpec, id string, attrs map[string]any) map[string]any {
-	d := jsonAPIData(id, s.typeName, attrs)
+	d := jsonAPIData(id, s.typeName, f.reported(s, attrs))
 	if s.relationshipName == "" {
 		return d
 	}

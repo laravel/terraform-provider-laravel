@@ -68,6 +68,7 @@ func mapDetailsToState(env *client.EnvironmentData, state *EnvironmentResourceMo
 func setUnknownDetailsFromAPI(plan *EnvironmentResourceModel, env *client.EnvironmentData) {
 	var api EnvironmentResourceModel
 	mapDetailsToState(env, &api)
+	api.EdgeNetworkID = types.StringPointerValue(env.Attributes.EdgeNetworkID)
 	keepUnknownDetails(plan, api)
 }
 
@@ -79,6 +80,7 @@ func keepUnknownDetails(plan *EnvironmentResourceModel, src EnvironmentResourceM
 		{&plan.Framework, &src.Framework},
 		{&plan.Language, &src.Language},
 		{&plan.ClusterID, &src.ClusterID},
+		{&plan.EdgeNetworkID, &src.EdgeNetworkID},
 		{&plan.AwsTrustPolicy, &src.AwsTrustPolicy},
 	} {
 		if f.plan.IsUnknown() {

@@ -179,7 +179,7 @@ func TestEnvironmentSettingsPlan(t *testing.T) {
 				ImportStateVerify: true,
 				// Never reported by the API, so an import cannot recover them;
 				// the wake-up interval of 0 reads back as null (off).
-				ImportStateVerifyIgnore: []string{"edge_network_id", "php_version", "hibernation_wake_up_interval"},
+				ImportStateVerifyIgnore: []string{"php_version", "hibernation_wake_up_interval"},
 			},
 		},
 	})
@@ -307,7 +307,7 @@ func TestEnvironmentBuildAddonsPlan(t *testing.T) {
 				ResourceName:            addr,
 				ImportState:             true,
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"edge_network_id", "php_version"},
+				ImportStateVerifyIgnore: []string{"php_version"},
 			},
 			{
 				Config:            config(`[]`),
@@ -357,10 +357,11 @@ func TestEnvironmentBuildAddonsNotReportedPlan(t *testing.T) {
 }
 
 // TestEnvironmentUnsentWriteOnlyPlan covers taking over an environment whose
-// follow-up update then fails. The API never reports nightwatch_token or
-// filesystem_keys, so unless the provider remembers they were not sent, state
-// claims them and no later plan would ever send them. (A new environment whose
-// update fails is deleted again instead; see TestEnvironmentCreateRollbackPlan.)
+// follow-up update then fails. The API never reports nightwatch_token, so
+// unless the provider remembers it was not sent, state claims it and no later
+// plan would ever send it. filesystem_keys, sent in the same update, must be
+// sent again too. (A new environment whose update fails is deleted again
+// instead; see TestEnvironmentCreateRollbackPlan.)
 func TestEnvironmentUnsentWriteOnlyPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	addr := "laravel_cloud_environment.production"

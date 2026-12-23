@@ -21,8 +21,9 @@ import (
 )
 
 var (
-	_ resource.Resource                = &DatabaseClusterResource{}
-	_ resource.ResourceWithImportState = &DatabaseClusterResource{}
+	_ resource.Resource                 = &DatabaseClusterResource{}
+	_ resource.ResourceWithUpgradeState = &DatabaseClusterResource{}
+	_ resource.ResourceWithImportState  = &DatabaseClusterResource{}
 )
 
 type DatabaseClusterResource struct {
@@ -84,6 +85,7 @@ func (r *DatabaseClusterResource) Metadata(_ context.Context, req resource.Metad
 
 func (r *DatabaseClusterResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
+		Version:     readBackSchemaVersion,
 		Description: "Manages a Laravel Cloud database cluster.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -122,32 +124,32 @@ func (r *DatabaseClusterResource) Schema(_ context.Context, _ resource.SchemaReq
 			},
 			"cluster_id": schema.StringAttribute{
 				Optional: true,
+				Computed: true,
 				Description: "Dedicated cluster ID, from the laravel_cloud_dedicated_clusters data source " +
 					"(type rds-databases for the AWS RDS types, mysql-databases for Laravel MySQL; Neon " +
 					"Serverless Postgres does not accept one). The cluster must be active and in this " +
 					"cluster's region. When omitted, an AWS RDS type is placed on one of the " +
 					"organization's dedicated RDS clusters in the region, in no defined order, so set it " +
 					"when the organization has more than one there; Laravel MySQL goes to the shared, " +
-					"least-loaded infrastructure. Create-only: no API " +
-					"endpoint reports a database cluster's dedicated cluster, so Terraform cannot read " +
-					"it back or fill it in on import. An imported cluster leaves it null, and adding it " +
-					"to the configuration afterwards records it without replacing the cluster. Changing " +
-					"a recorded value forces a new cluster: the API's update endpoint accepts config and " +
-					"nothing else.",
+					"least-loaded infrastructure. Null on shared infrastructure. Changing it, or adding one " +
+					"to a cluster on shared infrastructure, forces a new, empty cluster, because the API's " +
+					"update endpoint accepts config and nothing else; removing it keeps the cluster where it is.",
 				PlanModifiers: []planmodifier.String{
-					requiresReplaceUnlessImported(),
+					replaceIfConfigurationChanges(),
 				},
 			},
 			"version": schema.StringAttribute{
 				Optional: true,
+				Computed: true,
 				Description: "Database engine version (see the versions attribute of the " +
 					"laravel_cloud_database_types data source). Required by the API for the " +
 					"current type identifiers such as \"laravel_mysql\"; omit it only when " +
 					"using a retired identifier that bakes the version into the type, " +
-					"such as \"laravel_mysql_84\". Create-only: the API never reports it " +
-					"back, so an imported cluster leaves it null.",
+					"such as \"laravel_mysql_84\". Changing it forces a new, empty cluster, because the " +
+					"API cannot change it. A cluster upgraded in the dashboard is not replaced: the plan " +
+					"warns until version is set to the new one.",
 				PlanModifiers: []planmodifier.String{
-					requiresReplaceUnlessImported(),
+					replaceIfConfigurationChanges(),
 				},
 			},
 			"create_default_database": schema.BoolAttribute{
@@ -231,9 +233,8 @@ func (r *DatabaseClusterResource) Create(ctx context.Context, req resource.Creat
 		Name:    plan.Name.ValueString(),
 		Region:  plan.Region.ValueString(),
 	}
-	if !plan.ClusterID.IsNull() {
-		v := plan.ClusterID.ValueString()
-		createReq.ClusterID = &v
+	if isSet(plan.ClusterID) {
+		createReq.ClusterID = plan.ClusterID.ValueStringPointer()
 	}
 	createReq.CreateDefaultDatabase = plan.CreateDefaultDatabase.ValueBoolPointer()
 	if !plan.Config.IsNull() {
@@ -255,6 +256,8 @@ func (r *DatabaseClusterResource) Create(ctx context.Context, req resource.Creat
 	plan.Status = types.StringValue(cluster.Attributes.Status)
 	plan.Connection = mapDatabaseConnection(cluster.Attributes.Connection)
 	plan.CreatedAt = types.StringPointerValue(cluster.Attributes.CreatedAt)
+	setUnknownStringPtrFromAPI(&plan.Version, cluster.Attributes.Version)
+	setUnknownStringPtrFromAPI(&plan.ClusterID, cluster.Attributes.ClusterID)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
@@ -284,6 +287,8 @@ func (r *DatabaseClusterResource) Read(ctx context.Context, req resource.ReadReq
 	state.CreatedAt = types.StringPointerValue(cluster.Attributes.CreatedAt)
 
 	state.Config = reconcileDatabaseConfig(state.Config, cluster.Attributes.Config)
+	resp.Diagnostics.Append(readCreateOnly(ctx, resp.Private, "version", &state.Version, cluster.Attributes.Version)...)
+	resp.Diagnostics.Append(readCreateOnly(ctx, resp.Private, "cluster_id", &state.ClusterID, cluster.Attributes.ClusterID)...)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
@@ -302,9 +307,9 @@ func (r *DatabaseClusterResource) Update(ctx context.Context, req resource.Updat
 	}
 
 	// config is the only thing the API accepts on update. When it asks for
-	// nothing new -- the change is to force_destroy, or to version or
-	// cluster_id being recorded after an import -- there is nothing to send,
-	// and the computed values were planned from state.
+	// nothing new -- the change is to force_destroy, or a cluster_id the API
+	// no longer reports is being dropped -- there is nothing to send, and the
+	// computed values were planned from state.
 	if plan.Config.Equal(state.Config) {
 		plan.ID = state.ID
 		plan.Status = state.Status
@@ -637,6 +642,10 @@ func objectFullyKnown(o types.Object) bool {
 		}
 	}
 	return true
+}
+
+func (r *DatabaseClusterResource) UpgradeState(ctx context.Context) map[int64]resource.StateUpgrader {
+	return upgradeUnchangedState(ctx, r)
 }
 
 func (r *DatabaseClusterResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

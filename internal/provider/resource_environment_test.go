@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"testing"
@@ -371,6 +372,112 @@ func TestAccEnvironmentResource_cacheSameApply(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestAccEnvironmentResource_filesystemKeysReadBack covers bucket keys that are
+// detached, and attached differently, outside Terraform. The order in the
+// configuration is not the one the keys were created in, and must not matter.
+// One key is attached under two disks, and the API lists it once.
+func TestAccEnvironmentResource_filesystemKeysReadBack(t *testing.T) {
+	name := testAccName()
+	const addr = "laravel_cloud_environment.test"
+	var envID, secondKeyID string
+	config := testAccEnvironmentFilesystemKeysConfig(name)
+	attached := resource.ComposeAggregateTestCheckFunc(
+		resource.TestCheckResourceAttr(addr, "filesystem_keys.#", "3"),
+		resource.TestCheckResourceAttrPair(addr, "filesystem_keys.0.key_id", "laravel_cloud_storage_bucket_key.second", "id"),
+		resource.TestCheckResourceAttrPair(addr, "filesystem_keys.1.key_id", "laravel_cloud_storage_bucket_key.second", "id"),
+		resource.TestCheckResourceAttrPair(addr, "filesystem_keys.2.key_id", "laravel_cloud_storage_bucket_key.first", "id"),
+		func(s *terraform.State) error {
+			envID = s.RootModule().Resources[addr].Primary.ID
+			firstKeyID := s.RootModule().Resources["laravel_cloud_storage_bucket_key.first"].Primary.ID
+			secondKeyID = s.RootModule().Resources["laravel_cloud_storage_bucket_key.second"].Primary.ID
+			env, err := testAccClient().GetEnvironment(context.Background(), envID)
+			if err != nil {
+				return err
+			}
+			got := map[string]int{}
+			if keys := env.Relationships.BucketKeys; keys.Reported() {
+				for _, k := range keys.Data {
+					got[k.ID]++
+				}
+			}
+			if want := map[string]int{firstKeyID: 1, secondKeyID: 1}; !maps.Equal(got, want) {
+				return fmt.Errorf("environment %s reports bucket keys %v, want %v", envID, got, want)
+			}
+			return nil
+		},
+	)
+	attachOutside := func(keys ...client.FilesystemKeyAttachment) {
+		if _, err := testAccClient().UpdateEnvironment(context.Background(), envID,
+			client.UpdateEnvironmentRequest{FilesystemKeys: &keys}); err != nil {
+			t.Fatalf("changing the attached keys outside Terraform: %v", err)
+		}
+	}
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config, Check: attached},
+			{
+				PreConfig: func() {
+					attachOutside(client.FilesystemKeyAttachment{ID: secondKeyID, Disk: "renamed", IsDefaultDisk: true})
+				},
+				Config:             config,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+			},
+			{Config: config, Check: attached},
+		},
+	})
+}
+
+func testAccEnvironmentFilesystemKeysConfig(name string) string {
+	return fmt.Sprintf(`
+resource "laravel_cloud_application" "test" {
+  name       = %[1]q
+  repository = %[2]q
+  region     = "us-east-2"
+}
+
+resource "laravel_cloud_storage_bucket" "first" {
+  name     = "%[1]s-1"
+  key_name = "%[1]s-initial"
+}
+
+resource "laravel_cloud_storage_bucket" "second" {
+  name     = "%[1]s-2"
+  key_name = "%[1]s-initial"
+}
+
+resource "laravel_cloud_storage_bucket_key" "first" {
+  bucket_id  = laravel_cloud_storage_bucket.first.id
+  name       = "%[1]s-first"
+  permission = "read_write"
+}
+
+resource "laravel_cloud_storage_bucket_key" "second" {
+  bucket_id  = laravel_cloud_storage_bucket.second.id
+  name       = "%[1]s-second"
+  permission = "read_write"
+
+  # Created after the first one, and listed before it below.
+  depends_on = [laravel_cloud_storage_bucket_key.first]
+}
+
+resource "laravel_cloud_environment" "test" {
+  application_id = laravel_cloud_application.test.id
+  name           = "keys"
+  branch         = %[3]q
+
+  filesystem_keys = [
+    { key_id = laravel_cloud_storage_bucket_key.second.id, disk = "second", is_default_disk = true },
+    { key_id = laravel_cloud_storage_bucket_key.second.id, disk = "second-copy" },
+    { key_id = laravel_cloud_storage_bucket_key.first.id, disk = "first" },
+  ]
+}
+`, name, testAccRepository(), testAccBranch())
 }
 
 // testAccCheckAttachedCache checks the cache the API reports as attached.

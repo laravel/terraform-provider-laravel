@@ -739,8 +739,8 @@ func TestCacheElastiCacheIsPublicPlan(t *testing.T) {
 	})
 }
 
-// TestCacheClusterIDPlan covers cluster_id: sent on create, stable on re-plan
-// although the API never reports it back, and replaced when changed.
+// TestCacheClusterIDPlan covers cluster_id: sent on create, stable on re-plan,
+// and replaced when changed.
 func TestCacheClusterIDPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	addr := "laravel_cloud_cache.cache"

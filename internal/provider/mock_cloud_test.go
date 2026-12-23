@@ -47,6 +47,8 @@ type fakeCloud struct {
 	// moved to, by fakeRepositoryKey. A repository outlives its applications,
 	// so a starter kit can never create it again.
 	repositories map[string]bool
+	// bucketKeys is the bucket keys attached to each environment, as sent.
+	bucketKeys map[string][]client.FilesystemKeyAttachment
 	// envUpdates does the same for PATCH /environments.
 	envUpdates []client.UpdateEnvironmentRequest
 	// envUpdateBodies holds the same bodies as sent, where an explicit null is
@@ -75,6 +77,10 @@ type fakeCloud struct {
 	// hideUsesFlags leaves uses_vanity_domain and uses_purge_edge_cache_on_deploy
 	// out of environment responses, as the API did before it reported them.
 	hideUsesFlags bool
+	// hideCreateOnly leaves out the edge network of an environment, the
+	// cluster of a cache or database cluster and the version of the latter, as
+	// the API did before it reported them.
+	hideCreateOnly bool
 	// byoiam is whether the organization has bring your own IAM role, which
 	// an environment's AWS role needs.
 	byoiam bool
@@ -681,6 +687,9 @@ func (f *fakeCloud) environmentView(env *client.EnvironmentData) client.Environm
 		view.Attributes.UsesVanityDomain = nil
 		view.Attributes.UsesPurgeEdgeCacheOnDeploy = nil
 	}
+	if f.hideCreateOnly {
+		view.Attributes.EdgeNetworkID = nil
+	}
 	view.Attributes.AwsRoleArn = client.ReportedString{}
 	view.Attributes.AwsTrustPolicy = nil
 	if f.byoiam && env.Attributes.ClusterID != nil {
@@ -771,6 +780,10 @@ func (f *fakeCloud) createEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	env := f.newEnvironment(appID, req.Name, req.Branch)
 	env.Attributes.ClusterID = req.ClusterID
+	// The API reads an empty string as null.
+	if ptrValue(req.EdgeNetworkID) != "" {
+		env.Attributes.EdgeNetworkID = req.EdgeNetworkID
+	}
 	f.serveEnvironment(env, serving, build)
 	writeJSON(w, http.StatusCreated, f.environmentDoc(env))
 }
@@ -794,6 +807,8 @@ func (f *fakeCloud) newEnvironment(appID, name, branch string) *client.Environme
 			Color:           ptr("blue"),
 			Timeout:         ptr(int64(20)),
 			ShutdownTimeout: ptr(int64(30)),
+			// Every environment has an edge network, chosen or not.
+			EdgeNetworkID: ptr(fakeDefaultEdgeNetworkID),
 			// Laravel Cloud turns both on for a new environment.
 			UsesVanityDomain:           ptr(true),
 			UsesPurgeEdgeCacheOnDeploy: ptr(true),
@@ -928,6 +943,9 @@ func (f *fakeCloud) getEnvironment(w http.ResponseWriter, r *http.Request) {
 		if related := f.attachments[id][name]; related != "" {
 			(*rel).Data = &client.ResourceIdentifier{ID: related}
 		}
+	}
+	if strings.Contains(include, "bucketKeys") {
+		doc.Data.Relationships.BucketKeys = f.attachedBucketKeys(id)
 	}
 	writeJSON(w, http.StatusOK, f.withSecretsRelationship(r, id, doc))
 }

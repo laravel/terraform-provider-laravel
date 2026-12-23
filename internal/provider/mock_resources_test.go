@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+// fakePickedClusterID is the dedicated cluster the API picks for a cache or a
+// database cluster created without one.
+const fakePickedClusterID = "dc-picked"
+
 // clusterType is the store key for database clusters. database_restore creates
 // a new cluster object that the normal cluster GET/DELETE handlers then serve,
 // so both must agree on this key.
@@ -58,7 +62,12 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 				}
 				// ElastiCache caches are always private, whatever is sent,
 				// and never report a hostname, even once available.
+				// Without a cluster_id, the API picks one of the organization's
+				// clusters.
 				if t, _ := a["type"].(string); strings.HasPrefix(t, "aws_elasticache_") {
+					if a["cluster_id"] == nil || a["cluster_id"] == "" {
+						a["cluster_id"] = fakePickedClusterID
+					}
 					a["is_public"] = false
 					a["connection"].(map[string]any)["hostname"] = nil
 				}
@@ -900,6 +909,13 @@ func seedCluster(body map[string]any, _ string) map[string]any {
 	// cluster was created with a retired identifier such as laravel_mysql_84.
 	if t, ok := body["type"].(string); ok {
 		a["type"] = baseDatabaseType(t)
+		// A retired identifier carries the version, which is reported either way.
+		if t == "laravel_mysql_84" && a["version"] == nil {
+			a["version"] = "8.4"
+		}
+		if strings.HasPrefix(t, "aws_rds_") && (a["cluster_id"] == nil || a["cluster_id"] == "") {
+			a["cluster_id"] = fakePickedClusterID
+		}
 	}
 	// The API returns the full effective config, including defaults the caller
 	// never set. Echoing back only what was sent hid a config diff that could

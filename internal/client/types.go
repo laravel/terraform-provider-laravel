@@ -3,6 +3,8 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"slices"
 )
 
 // ---------------------------------------------------------------------
@@ -151,6 +153,9 @@ type EnvironmentAttributes struct {
 	// ClusterID is the dedicated cluster the environment runs on, as
 	// environment create takes it; null on shared compute.
 	ClusterID *string `json:"cluster_id"`
+	// EdgeNetworkID is the edge network the environment serves traffic
+	// through; null when it has none.
+	EdgeNetworkID *string `json:"edge_network_id"`
 	// AwsRoleArn and AwsTrustPolicy are reported only for an environment on a
 	// dedicated cluster, in an organization with bring your own IAM role, to a
 	// token that may view the environment. The role is then null when none is
@@ -796,10 +801,13 @@ type CacheData struct {
 }
 
 type CacheAttributes struct {
-	Name               string           `json:"name"`
-	CacheType          string           `json:"type"`
-	Status             string           `json:"status"`
-	Region             string           `json:"region"`
+	Name      string `json:"name"`
+	CacheType string `json:"type"`
+	Status    string `json:"status"`
+	Region    string `json:"region"`
+	// ClusterID is the dedicated cluster the cache runs on; null on shared
+	// infrastructure.
+	ClusterID          *string          `json:"cluster_id"`
 	Size               string           `json:"size"`
 	AutoUpgradeEnabled bool             `json:"auto_upgrade_enabled"`
 	IsPublic           bool             `json:"is_public"`
@@ -843,7 +851,6 @@ type CreateCacheRequest struct {
 	// required when UsesHibernation is true.
 	HibernationTimeout *int64 `json:"hibernation_timeout,omitempty"`
 	// ClusterID picks the dedicated cluster for a cache type that runs on one.
-	// Create-only, and never reported back on the cache.
 	ClusterID *string `json:"cluster_id,omitempty"`
 }
 
@@ -1470,6 +1477,55 @@ type EnvironmentRelationships struct {
 	Database             *Relationship `json:"database,omitempty"`
 	Cache                *Relationship `json:"cache,omitempty"`
 	WebsocketApplication *Relationship `json:"websocketApplication,omitempty"`
+	BucketKeys           *BucketKeys   `json:"bucketKeys,omitempty"`
+}
+
+// BucketKeys lists the bucket access keys attached to an environment, in no
+// defined order. The API leaves out the keys the token may not view, and lists
+// a key once even when it is attached under several disks.
+type BucketKeys struct {
+	Data []BucketKeyIdentifier `json:"data"`
+}
+
+// UnmarshalJSON also accepts the list as an object with numeric keys, such as
+// {"0": a, "2": b}, which the API sends when a key is attached under several
+// disks.
+func (k *BucketKeys) UnmarshalJSON(raw []byte) error {
+	var doc struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	k.Data = nil
+	if len(doc.Data) == 0 {
+		return nil
+	}
+	if doc.Data[0] != '{' {
+		return json.Unmarshal(doc.Data, &k.Data)
+	}
+	var byIndex map[int]BucketKeyIdentifier
+	if err := json.Unmarshal(doc.Data, &byIndex); err != nil {
+		return err
+	}
+	k.Data = make([]BucketKeyIdentifier, 0, len(byIndex))
+	for _, i := range slices.Sorted(maps.Keys(byIndex)) {
+		k.Data = append(k.Data, byIndex[i])
+	}
+	return nil
+}
+
+// Reported says whether the response carries the list.
+func (k *BucketKeys) Reported() bool { return k != nil && k.Data != nil }
+
+// BucketKeyIdentifier is one attached key and how it is attached.
+type BucketKeyIdentifier struct {
+	Type string `json:"type"`
+	ID   string `json:"id"`
+	Meta struct {
+		Disk          string `json:"disk"`
+		IsDefaultDisk bool   `json:"is_default_disk"`
+	} `json:"meta"`
 }
 
 // DatabaseSnapshotRelationships are the relationships on a database snapshot.
