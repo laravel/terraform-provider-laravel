@@ -57,16 +57,23 @@ func noneReported(ctx context.Context, private privateState, attribute string) (
 	return len(raw) > 0, diags
 }
 
+// setNoneReported records whether the API reports a value. Create calls it as
+// well as Read, because the next plan can skip the refresh.
+func setNoneReported(ctx context.Context, private privateState, attribute string, reported *string) diag.Diagnostics {
+	var none []byte
+	if reported == nil || *reported == "" {
+		none = []byte("true")
+	}
+	return private.SetKey(ctx, noneReportedKey(attribute), none)
+}
+
 // readCreateOnly records the value the API reports for a create-only
 // attribute, and remembers the one it replaces. When the API reports none, a
 // recorded value stays: Terraform does not let a plan keep a null in place of
 // a configured value, so dropping it would plan a change on every run.
 func readCreateOnly(ctx context.Context, private privateState, attribute string, recorded *types.String, reported *string) diag.Diagnostics {
-	if reported == nil || *reported == "" {
-		return private.SetKey(ctx, noneReportedKey(attribute), []byte("true"))
-	}
-	diags := private.SetKey(ctx, noneReportedKey(attribute), nil)
-	if diags.HasError() || recorded.ValueString() == *reported {
+	diags := setNoneReported(ctx, private, attribute, reported)
+	if diags.HasError() || reported == nil || *reported == "" || recorded.ValueString() == *reported {
 		return diags
 	}
 	former := recorded.ValueString()
@@ -105,7 +112,17 @@ func replaceIfConfigurationChanges() planmodifier.String {
 	return createOnlyReadBack{}
 }
 
-type createOnlyReadBack struct{}
+// replaceEnvironmentIfConfigurationChanges is replaceIfConfigurationChanges for
+// an environment, which Terraform cannot always replace.
+func replaceEnvironmentIfConfigurationChanges() planmodifier.String {
+	return createOnlyReadBack{replaceNote: " This does not work for an application's default environment, which Laravel " +
+		"Cloud cannot delete: make another environment the default first."}
+}
+
+type createOnlyReadBack struct {
+	// replaceNote follows the advice to use -replace.
+	replaceNote string
+}
 
 func (createOnlyReadBack) Description(context.Context) string {
 	return "Requires replacement when the configured value changes, but not when the value changed outside Terraform."
@@ -115,7 +132,7 @@ func (m createOnlyReadBack) MarkdownDescription(ctx context.Context) string {
 	return m.Description(ctx)
 }
 
-func (createOnlyReadBack) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+func (m createOnlyReadBack) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
@@ -166,20 +183,24 @@ func (createOnlyReadBack) PlanModifyString(ctx context.Context, req planmodifier
 	}
 
 	resp.PlanValue = req.StateValue
-	reported := fmt.Sprintf("%q", req.StateValue.ValueString())
+	resp.Diagnostics.AddAttributeWarning(req.Path,
+		fmt.Sprintf("%s does not match the configuration", attribute),
+		m.mismatch(attribute, req.ConfigValue.ValueString(), req.StateValue.ValueString(), none))
+}
+
+// mismatch explains why a configured value that differs is not applied.
+func (m createOnlyReadBack) mismatch(attribute, configured, recorded string, none bool) string {
+	reported := fmt.Sprintf("%q", recorded)
 	accept := fmt.Sprintf("set %[1]s = %[2]s or remove %[1]s", attribute, reported)
 	if none {
 		reported, accept = "none", "remove "+attribute
 	}
-	resp.Diagnostics.AddAttributeWarning(req.Path,
-		fmt.Sprintf("%s does not match the configuration", attribute),
-		fmt.Sprintf("The configuration sets %[1]s = %[2]q, but Laravel Cloud reports %[3]s. Either it was changed "+
-			"outside Terraform, or an earlier version of this provider recorded the configured value without being able "+
-			"to check it.\n\nTerraform keeps the resource as it is, because applying the configured value would replace "+
-			"it. To accept the current value, %[4]s. To replace the resource with one that has the configured value, use "+
-			"the -replace option.",
-			attribute, req.ConfigValue.ValueString(), reported, accept),
-	)
+	return fmt.Sprintf("The configuration sets %[1]s = %[2]q, but Laravel Cloud reports %[3]s. Either it was changed "+
+		"outside Terraform, or an earlier version of this provider recorded the configured value without being able "+
+		"to check it.\n\nTerraform keeps the resource as it is, because applying the configured value would replace "+
+		"it. To accept the current value, %[4]s. To replace the resource with one that has the configured value, use "+
+		"the -replace option.%[5]s",
+		attribute, configured, reported, accept, m.replaceNote)
 }
 
 // readBackSchemaVersion is the schema version of the resources that record a

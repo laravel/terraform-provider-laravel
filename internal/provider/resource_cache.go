@@ -273,6 +273,7 @@ func (r *CacheResource) Create(ctx context.Context, req resource.CreateRequest, 
 	// Save the cache before waiting, so it is not lost if the wait fails.
 	mapCacheToState(cache, &plan)
 	setUnknownStringPtrFromAPI(&plan.ClusterID, cache.Attributes.ClusterID)
+	resp.Diagnostics.Append(setNoneReported(ctx, resp.Private, "cluster_id", cache.Attributes.ClusterID)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return

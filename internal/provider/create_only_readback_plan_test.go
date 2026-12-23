@@ -10,6 +10,8 @@ import (
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	resourcefw "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -80,6 +82,19 @@ func createOnlyCases() []createOnlyCase {
 				defer f.mu.Unlock()
 				for _, env := range f.envs {
 					env.Attributes.EdgeNetworkID = value
+				}
+			},
+		},
+		{
+			name: "environment cluster", addr: "laravel_cloud_environment.staging", attribute: "cluster_id",
+			config: func(baseURL, e string) string {
+				return clusterApplicationConfig(baseURL, "", set("cluster_id", e))
+			},
+			report: func(f *fakeCloud, value *string) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				for _, env := range f.envs {
+					env.Attributes.ClusterID = value
 				}
 			},
 		},
@@ -290,6 +305,31 @@ func TestCreateOnlyNoneReportedAfterChangePlan(t *testing.T) {
 	}
 }
 
+// TestCreateOnlyAddedWithoutRefreshPlan: the create already says that the API
+// reports no value, so adding one is a change even when no refresh ran since.
+func TestCreateOnlyAddedWithoutRefreshPlan(t *testing.T) {
+	for _, c := range createOnlyCases() {
+		t.Run(c.name, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			f.hideCreateOnly = true
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+				Steps: []resource.TestStep{
+					{
+						Config:            c.config(baseURL, ""),
+						ConfigStateChecks: c.state(knownvalue.Null()),
+					},
+					{
+						Config:           c.config(baseURL, `"first"`),
+						ConfigPlanChecks: c.plan(plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+			})
+		})
+	}
+}
+
 // TestCreateOnlyNotReadYet: a null that no refresh has confirmed, as when the
 // first plan after an upgrade skips the refresh, says nothing about the real
 // value, so adding one must not replace the resource.
@@ -365,7 +405,7 @@ func TestCreateOnlyUpdateWhileDifferentPlan(t *testing.T) {
 			updated := strings.NewReplacer(
 				`"1gb"`, `"2gb"`,
 				`"mysql-flex-1gb"`, `"mysql-flex-2gb"`,
-				`edge_network_id =`, "color = \"green\"\n  edge_network_id =",
+				`branch         = "staging"`, "branch         = \"staging\"\n  color          = \"green\"",
 			).Replace(config)
 			resource.Test(t, resource.TestCase{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -589,6 +629,41 @@ func TestReadCreateOnly(t *testing.T) {
 		}
 		if none, _ := noneReported(ctx, private, "version"); none != (ptrValue(step.reported) == "") {
 			t.Fatalf("after %q: none reported = %t", ptrValue(step.reported), none)
+		}
+	}
+}
+
+// TestCreateOnlyReplaceAdvice: the warning suggests -replace, which removes an
+// application's default environment from state and cannot create it again, so
+// the ones for an environment say so.
+func TestCreateOnlyReplaceAdvice(t *testing.T) {
+	const caveat = "does not work for an application's default environment"
+	for _, tc := range []struct {
+		name       string
+		resource   resourcefw.Resource
+		attributes []string
+		caveat     bool
+	}{
+		{"environment", NewEnvironmentResource(), []string{"cluster_id", "edge_network_id"}, true},
+		{"cache", NewCacheResource(), []string{"cluster_id"}, false},
+		{"database cluster", NewDatabaseClusterResource(), []string{"cluster_id", "version"}, false},
+	} {
+		var s resourcefw.SchemaResponse
+		tc.resource.Schema(context.Background(), resourcefw.SchemaRequest{}, &s)
+		for _, attribute := range tc.attributes {
+			found := false
+			for _, m := range s.Schema.Attributes[attribute].(schema.StringAttribute).PlanModifiers {
+				if m, ok := m.(createOnlyReadBack); ok {
+					found = true
+					advice := m.mismatch(attribute, "a", "b", false)
+					if !strings.Contains(advice, "-replace") || strings.Contains(advice, caveat) != tc.caveat {
+						t.Errorf("%s %s: want the caveat about default environments = %t in %q", tc.name, attribute, tc.caveat, advice)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("%s %s does not use createOnlyReadBack", tc.name, attribute)
+			}
 		}
 	}
 }

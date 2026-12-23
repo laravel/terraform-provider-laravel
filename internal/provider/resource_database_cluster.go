@@ -258,6 +258,8 @@ func (r *DatabaseClusterResource) Create(ctx context.Context, req resource.Creat
 	plan.CreatedAt = types.StringPointerValue(cluster.Attributes.CreatedAt)
 	setUnknownStringPtrFromAPI(&plan.Version, cluster.Attributes.Version)
 	setUnknownStringPtrFromAPI(&plan.ClusterID, cluster.Attributes.ClusterID)
+	resp.Diagnostics.Append(setNoneReported(ctx, resp.Private, "version", cluster.Attributes.Version)...)
+	resp.Diagnostics.Append(setNoneReported(ctx, resp.Private, "cluster_id", cluster.Attributes.ClusterID)...)
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }

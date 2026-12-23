@@ -189,20 +189,11 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Optional: true,
 				Computed: true,
 				Description: "ID of the dedicated cluster the environment runs on; null on shared compute. Leave unset to " +
-					"keep where the environment runs. An environment cannot move, so a different cluster replaces it. " +
-					"An application's default environment cannot be replaced, so changing its cluster fails the plan.",
+					"keep where the environment runs. Changing it, or adding one to an environment on shared compute, " +
+					"replaces the environment, because the API takes it only on create. An application's default " +
+					"environment cannot be replaced, so changing its cluster fails the plan.",
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.UseStateForUnknown(),
-					// Only a configured cluster can differ: unset, the plan is
-					// the prior value, or unknown when that is null (shared
-					// compute), and neither may replace the environment.
-					stringplanmodifier.RequiresReplaceIf(
-						func(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
-							resp.RequiresReplace = !req.ConfigValue.IsNull()
-						},
-						"Requires replacement when a configured cluster differs from the one the environment runs on.",
-						"Requires replacement when a configured cluster differs from the one the environment runs on.",
-					),
+					replaceEnvironmentIfConfigurationChanges(),
 				},
 			},
 			"aws_role_arn": schema.StringAttribute{
@@ -494,7 +485,7 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"warns until edge_network_id is set to the new one. An application's default environment cannot be " +
 					"replaced, so changing its edge network here fails the plan.",
 				PlanModifiers: []planmodifier.String{
-					replaceIfConfigurationChanges(),
+					replaceEnvironmentIfConfigurationChanges(),
 				},
 			},
 			"serving_mode": schema.StringAttribute{
@@ -802,15 +793,17 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 				"laravel_cloud_application instead.", wantName, servingModeFromAPI(env).ValueString()))
 		return
 	}
-	// Likewise for the cluster, which an environment can never leave.
-	if adopted && isSet(plan.ClusterID) && !plan.ClusterID.Equal(types.StringPointerValue(env.Attributes.ClusterID)) {
+	// Likewise for the cluster. An empty string is right only on shared compute:
+	// it stays in state until the next refresh, and what refers to it would be
+	// created on shared compute too.
+	if adopted && isSet(plan.ClusterID) && plan.ClusterID.ValueString() != types.StringPointerValue(env.Attributes.ClusterID).ValueString() {
 		where := "shared compute"
 		if env.Attributes.ClusterID != nil {
 			where = fmt.Sprintf("cluster %q", *env.Attributes.ClusterID)
 		}
 		resp.Diagnostics.AddAttributeError(path.Root("cluster_id"), "cluster_id cannot be applied to the existing environment",
 			fmt.Sprintf("An environment named %q already exists, on %s, and an environment cannot move to another "+
-				"cluster. Set cluster_id to match, or leave it unset. For the application's default environment, "+
+				"cluster. Set cluster_id to match, or remove it. For the application's default environment, "+
 				"cluster_id on laravel_cloud_application chooses the cluster when the application is created.", wantName, where))
 		return
 	}
@@ -872,6 +865,8 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	setUnknownBoolPtrFromAPI(&plan.UsesPurgeEdgeCacheOnDeploy, env.Attributes.UsesPurgeEdgeCacheOnDeploy)
 	setUnknownSettingsFromAPI(&plan, env)
 	setUnknownDetailsFromAPI(&plan, env)
+	resp.Diagnostics.Append(setNoneReported(ctx, resp.Private, "cluster_id", env.Attributes.ClusterID)...)
+	resp.Diagnostics.Append(setNoneReported(ctx, resp.Private, "edge_network_id", env.Attributes.EdgeNetworkID)...)
 
 	// sleep_timeout is write-only: the API accepts it on PATCH but never
 	// returns it, so there is no value to adopt. Resolve it to null rather
@@ -1215,6 +1210,7 @@ func (r *EnvironmentResource) Read(ctx context.Context, req resource.ReadRequest
 	}
 
 	mapEnvironmentToState(env, &state)
+	resp.Diagnostics.Append(readCreateOnly(ctx, resp.Private, "cluster_id", &state.ClusterID, env.Attributes.ClusterID)...)
 	resp.Diagnostics.Append(readCreateOnly(ctx, resp.Private, "edge_network_id", &state.EdgeNetworkID, env.Attributes.EdgeNetworkID)...)
 	resp.Diagnostics.Append(setPostDeployUnavailable(ctx, resp.Private, env)...)
 	// Settings that never reached the API after create are dropped from state,
@@ -1761,11 +1757,14 @@ func (r *EnvironmentResource) ModifyPlan(ctx context.Context, req resource.Modif
 // Cloud creates a new default environment, so nothing is refused. The API is
 // asked only when one of them changes.
 func (r *EnvironmentResource) refuseDefaultEnvironmentReplacement(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	var planServing, stateServing, configCluster, stateCluster, configEdge, planEdge, stateEdge types.String
+	var planServing, stateServing, configCluster, planCluster, stateCluster, configEdge, planEdge, stateEdge types.String
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("serving_mode"), &planServing)...)
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("serving_mode"), &stateServing)...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("cluster_id"), &configCluster)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("cluster_id"), &planCluster)...)
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("cluster_id"), &stateCluster)...)
+	noClusterReported, diags := noneReported(ctx, req.Private, "cluster_id")
+	resp.Diagnostics.Append(diags...)
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("edge_network_id"), &configEdge)...)
 	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("edge_network_id"), &planEdge)...)
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("edge_network_id"), &stateEdge)...)
@@ -1775,24 +1774,24 @@ func (r *EnvironmentResource) refuseDefaultEnvironmentReplacement(ctx context.Co
 		return
 	}
 
+	// The plan still differs from state only when the attribute replaces the
+	// environment, see replaceIfConfigurationChanges.
+	replaces := func(config, plan, state types.String, none bool) bool {
+		return !leftUnset(config) && !plan.Equal(state) && (!leftUnset(state) || none)
+	}
 	var attribute, keep string
 	switch {
 	case isSet(planServing) && isSet(stateServing) && !planServing.Equal(stateServing):
 		attribute, keep = "serving_mode", fmt.Sprintf("Keep serving_mode = %q", stateServing.ValueString())
-	case !configCluster.IsNull() && !configCluster.Equal(stateCluster):
-		// Only a configured cluster replaces the environment, and so does one
-		// known only after apply, even if it turns out the same. Null in state
-		// is shared compute.
+	case replaces(configCluster, planCluster, stateCluster, noClusterReported):
 		attribute, keep = "cluster_id", "Remove cluster_id to keep it on shared compute"
-		if !stateCluster.IsNull() {
+		if !leftUnset(stateCluster) {
 			keep = fmt.Sprintf("Keep cluster_id = %q", stateCluster.ValueString())
 		}
 		if configCluster.IsUnknown() {
 			keep = "Its value is known only after apply, which replaces the environment even if it turns out the same. " + keep
 		}
-	case !leftUnset(configEdge) && !planEdge.Equal(stateEdge) && (!leftUnset(stateEdge) || noEdgeReported):
-		// The plan still differs from state only when the attribute replaces
-		// the environment, see replaceIfConfigurationChanges.
+	case replaces(configEdge, planEdge, stateEdge, noEdgeReported):
 		attribute = "edge_network_id"
 		keep = "Remove edge_network_id"
 		if !leftUnset(stateEdge) {

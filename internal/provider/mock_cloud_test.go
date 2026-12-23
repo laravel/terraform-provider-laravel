@@ -77,9 +77,9 @@ type fakeCloud struct {
 	// hideUsesFlags leaves uses_vanity_domain and uses_purge_edge_cache_on_deploy
 	// out of environment responses, as the API did before it reported them.
 	hideUsesFlags bool
-	// hideCreateOnly leaves out the edge network of an environment, the
-	// cluster of a cache or database cluster and the version of the latter, as
-	// the API did before it reported them.
+	// hideCreateOnly leaves out the cluster and edge network of an
+	// environment, the cluster of a cache or database cluster and the version
+	// of the latter, as the API did before it reported them.
 	hideCreateOnly bool
 	// byoiam is whether the organization has bring your own IAM role, which
 	// an environment's AWS role needs.
@@ -689,6 +689,7 @@ func (f *fakeCloud) environmentView(env *client.EnvironmentData) client.Environm
 	}
 	if f.hideCreateOnly {
 		view.Attributes.EdgeNetworkID = nil
+		view.Attributes.ClusterID = nil
 	}
 	view.Attributes.AwsRoleArn = client.ReportedString{}
 	view.Attributes.AwsTrustPolicy = nil
@@ -779,8 +780,10 @@ func (f *fakeCloud) createEnvironment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	env := f.newEnvironment(appID, req.Name, req.Branch)
-	env.Attributes.ClusterID = req.ClusterID
 	// The API reads an empty string as null.
+	if ptrValue(req.ClusterID) != "" {
+		env.Attributes.ClusterID = req.ClusterID
+	}
 	if ptrValue(req.EdgeNetworkID) != "" {
 		env.Attributes.EdgeNetworkID = req.EdgeNetworkID
 	}
