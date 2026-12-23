@@ -131,8 +131,11 @@ func (r *DomainResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 					boolplanmodifier.UseStateForUnknown(),
 					boolplanmodifier.RequiresReplaceIf(
 						func(ctx context.Context, req planmodifier.BoolRequest, resp *boolplanmodifier.RequiresReplaceIfFuncResponse) {
-							resp.RequiresReplace = wildcardChanges(req.StateValue, req.PlanValue) &&
-								!rootVerifiedInState(ctx, req.State, &resp.Diagnostics)
+							// A value known only at apply time may be a change, and
+							// Terraform refuses to turn an update into a
+							// replacement once it knows.
+							changes := req.ConfigValue.IsUnknown() || wildcardChanges(req.StateValue, req.PlanValue)
+							resp.RequiresReplace = changes && !rootVerifiedInState(ctx, req.State, &resp.Diagnostics)
 						},
 						replaceUnverifiedDomain, replaceUnverifiedDomain,
 					),
@@ -305,6 +308,14 @@ func (r *DomainResource) Read(ctx context.Context, req resource.ReadRequest, res
 
 	// An import knows only the ID.
 	imported := state.Name.IsNull()
+	if imported && redirectUnsettled(domain.Attributes) {
+		// Recorded as null, the redirect would stay unmanaged for good.
+		resp.Diagnostics.AddError("Domain can't be imported yet",
+			fmt.Sprintf("A www. or wildcard subdomain of %s is still verifying, and until it does Laravel Cloud doesn't "+
+				"report which way the domain redirects. Import the domain again once its subdomains are verified. "+
+				"Laravel Cloud removes a subdomain that doesn't verify within 12 hours.", domain.Attributes.Name))
+		return
+	}
 	mapDomainToState(domain, &state)
 	state.WWWRedirect = readWWWRedirect(domain.Attributes, state.WWWRedirect, imported)
 	state.WildcardEnabled = types.BoolValue(domain.Attributes.WildcardEnabled)
@@ -393,6 +404,14 @@ func wildcardChanges(state, plan types.Bool) bool {
 	return !plan.IsNull() && !plan.IsUnknown() && plan.ValueBool() != state.ValueBool()
 }
 
+// redirectUnsettled reports whether the domain's redirect can't be told yet. A
+// root_to_www added to a verified domain is not reported until every subdomain
+// that is still pending verifies, so until then it looks like www_to_root,
+// even when the www. subdomain itself is verified.
+func redirectUnsettled(a client.DomainAttributes) bool {
+	return a.Redirect == nil && a.WWW != nil && a.RootVerified() && !a.Verified()
+}
+
 // readWWWRedirect works out www_redirect from what the API reports. Its
 // redirect field only ever says root_to_www; www_to_root shows as a www.
 // subdomain with no redirect reported.
@@ -406,9 +425,7 @@ func readWWWRedirect(a client.DomainAttributes, prior types.String, imported boo
 		return types.StringValue(*a.Redirect)
 	case a.WWW == nil:
 		return types.StringNull()
-	case a.RootVerified() && !a.Verified():
-		// A root_to_www added to a verified domain is not reported until its
-		// new www. subdomain verifies, so this could be either redirect.
+	case redirectUnsettled(a):
 		return prior
 	default:
 		return types.StringValue("www_to_root")

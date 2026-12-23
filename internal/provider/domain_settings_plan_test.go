@@ -80,8 +80,8 @@ func domainState(attr string, want knownvalue.Check) []statecheck.StateCheck {
 }
 
 // TestDomainSettingsInPlacePlan: on a verified domain, www_redirect and
-// wildcard_enabled change in place, sending only what changed. Each step also ends with the framework's own check that the
-// next plan is empty.
+// wildcard_enabled change in place, sending only what changed. Each step also
+// ends with the framework's own check that the next plan is empty.
 func TestDomainSettingsInPlacePlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	settle := changeDomain(f, verifyDomain)
@@ -156,6 +156,45 @@ func TestDomainSettingsUnverifiedPlan(t *testing.T) {
   wildcard_enabled = true`),
 				ConfigPlanChecks: plansDomain(plancheck.ResourceActionDestroyBeforeCreate),
 				Check:            domainPatches(f),
+			},
+		},
+	})
+}
+
+// TestDomainSettingsUnknownPlan: a wildcard_enabled known only at apply time
+// replaces a domain that is not verified and updates one that is. Planning an
+// update for the first would fail the apply once the value turned out to
+// change the wildcard.
+func TestDomainSettingsUnknownPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	// The value is unknown until the application it depends on is created.
+	config := func(app, condition string) string {
+		return domainConfig(baseURL, fmt.Sprintf("wildcard_enabled = laravel_cloud_application.%s.id %s", app, condition)) + fmt.Sprintf(`
+resource "laravel_cloud_application" %[1]q {
+  name       = %[1]q
+  repository = "acme/other"
+  region     = "us-east-2"
+}
+`, app)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: domainConfig(baseURL, "")},
+			{
+				Config:           config("first", `!= ""`),
+				ConfigPlanChecks: plansDomain(plancheck.ResourceActionDestroyBeforeCreate),
+				Check:            resource.ComposeAggregateTestCheckFunc(domainInCloud(f, "", "", "pending"), domainPatches(f)),
+			},
+			{
+				PreConfig:        changeDomain(f, verifyDomain),
+				Config:           config("second", `== ""`),
+				ConfigPlanChecks: plansDomain(plancheck.ResourceActionUpdate),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					domainInCloud(f, "", "", ""),
+					domainPatches(f, map[string]any{"wildcard_enabled": false}),
+				),
 			},
 		},
 	})
@@ -271,6 +310,52 @@ func TestDomainSettingsImportPlan(t *testing.T) {
   www_redirect     = %q
   wildcard_enabled = true`, redirect))
 			runImportRecoversParent(t, config, domainAddr)
+		})
+	}
+}
+
+// TestDomainSettingsImportUnsettledPlan: while a subdomain added to a live
+// domain still verifies, its redirect can't be told, so an import is refused
+// instead of recording none. That holds for a wildcard too, even with the www.
+// subdomain verified: a root_to_www added along with it waits for both.
+func TestDomainSettingsImportUnsettledPlan(t *testing.T) {
+	refused := regexp.MustCompile(`(?s)still\s+verifying.*Import\s+the\s+domain\s+again`)
+	verifyWWW := func(attrs map[string]any) { attrs["www"] = hostStatuses("verified") }
+	for _, redirect := range []string{"www_to_root", "root_to_www"} {
+		t.Run(redirect, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: domainConfig(baseURL, "")},
+					{
+						PreConfig: changeDomain(f, func(attrs map[string]any) {
+							verifyDomain(attrs)
+							patchDomain(attrs, map[string]any{"www_redirect": redirect, "wildcard_enabled": true})
+						}),
+						ResourceName: domainAddr,
+						ImportState:  true,
+						ExpectError:  refused,
+					},
+					{
+						PreConfig:    changeDomain(f, verifyWWW),
+						ResourceName: domainAddr,
+						ImportState:  true,
+						ExpectError:  refused,
+					},
+					{
+						PreConfig:    changeDomain(f, verifyDomain),
+						ResourceName: domainAddr,
+						ImportState:  true,
+						ImportStateCheck: func(states []*terraform.InstanceState) error {
+							if len(states) != 1 || states[0].Attributes["www_redirect"] != redirect {
+								return fmt.Errorf("imported %v, want one domain with www_redirect %s", states, redirect)
+							}
+							return nil
+						},
+					},
+				},
+			})
 		})
 	}
 }
