@@ -21,7 +21,10 @@ resource "laravel_cloud_domain" "example" {
 
 # The DNS records to create at your DNS provider before the domain verifies.
 output "domain_dns_records" {
-  value = laravel_cloud_domain.example.dns_records
+  value = {
+    domain = laravel_cloud_domain.example.dns_records
+    www    = laravel_cloud_domain.example.www_dns_records
+  }
 }
 
 # An app subdomain. Once its records in dns_records exist, for example after a

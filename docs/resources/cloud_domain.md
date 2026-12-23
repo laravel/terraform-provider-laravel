@@ -38,7 +38,10 @@ resource "laravel_cloud_domain" "example" {
 
 # The DNS records to create at your DNS provider before the domain verifies.
 output "domain_dns_records" {
-  value = laravel_cloud_domain.example.dns_records
+  value = {
+    domain = laravel_cloud_domain.example.dns_records
+    www    = laravel_cloud_domain.example.www_dns_records
+  }
 }
 
 # An app subdomain. Once its records in dns_records exist, for example after a
@@ -66,7 +69,7 @@ resource "laravel_cloud_domain" "app" {
 - `cloudflare_strategy` (String) Cloudflare integration strategy (none, dns, dns_proxy). Create-time only; changing this forces a new domain.
 - `verification_method` (String) Verification method (pre_verification, real_time). Changing it updates the domain in place.
 - `verification_timeout` (Number) Minutes to wait for the domain to verify when wait_for_verification is true. Defaults to 30.
-- `wait_for_verification` (Boolean) Whether apply waits for the domain to verify, asking Laravel Cloud to check its DNS records once a minute, for up to verification_timeout minutes. Create the records in dns_records first, for example from a previous apply. A domain that does not verify in time is kept, with a warning. Setting it on an existing domain waits on the next apply, and so does changing www_redirect or wildcard_enabled while it is set.
+- `wait_for_verification` (Boolean) Whether apply waits for the domain to verify, asking Laravel Cloud to check its DNS records once a minute, for up to verification_timeout minutes. Create the records in dns_records, www_dns_records and wildcard_dns_records first, for example from a previous apply. A domain that does not verify in time is kept, with a warning. Setting it on an existing domain waits on the next apply, and so does changing www_redirect or wildcard_enabled while it is set.
 - `wildcard_enabled` (Boolean) Enable wildcard subdomain. Set it to false to remove the wildcard; leaving it out keeps the domain's current setting. Changing it updates a verified domain in place, and forces a new domain while the domain is not verified. Laravel Cloud removes a wildcard added to a verified domain if it doesn't verify within 12 hours.
 - `www_redirect` (String) WWW redirect (none, root_to_www, www_to_root). Either redirect adds a www. subdomain. Set it to none to remove that subdomain; leaving it out keeps the domain's current setting. Changing it updates a verified domain in place, and forces a new domain while the domain is not verified. Laravel Cloud removes a www. subdomain added to a verified domain if it doesn't verify within 12 hours.
 
@@ -83,6 +86,8 @@ resource "laravel_cloud_domain" "app" {
 - `ssl_status` (String) SSL certificate status.
 - `stage` (String) Verification stage (pre_verification, origin).
 - `type` (String) Domain type (root, www, wildcard).
+- `wildcard_dns_records` (Attributes) The DNS records that must exist for the domain's wildcard subdomain to serve traffic. Its certificate also needs the dcv record in dns_records, when there is one. Null when wildcard_enabled is false. (see [below for nested schema](#nestedatt--wildcard_dns_records))
+- `www_dns_records` (Attributes) The DNS records that must exist for the domain's www. subdomain to verify and serve traffic. Null when www_redirect is none. (see [below for nested schema](#nestedatt--www_dns_records))
 
 <a id="nestedatt--dns_records"></a>
 ### Nested Schema for `dns_records`
@@ -137,6 +142,130 @@ Read-Only:
 
 <a id="nestedatt--dns_records--ssl"></a>
 ### Nested Schema for `dns_records.ssl`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type (CNAME or TXT).
+- `value` (String) Record value.
+
+
+
+<a id="nestedatt--wildcard_dns_records"></a>
+### Nested Schema for `wildcard_dns_records`
+
+Read-Only:
+
+- `dcv` (Attributes) CNAME record for domain control validation. Null when the domain does not need it. (see [below for nested schema](#nestedatt--wildcard_dns_records--dcv))
+- `origin` (Attributes) A record pointing the domain at its origin. Null when the domain does not need it. (see [below for nested schema](#nestedatt--wildcard_dns_records--origin))
+- `origin_cname` (Attributes) CNAME record pointing the domain at its origin. Null when the domain does not need it. (see [below for nested schema](#nestedatt--wildcard_dns_records--origin_cname))
+- `pre_verification` (Attributes) TXT record used for pre-verification. Null when the domain does not need it. (see [below for nested schema](#nestedatt--wildcard_dns_records--pre_verification))
+- `ssl` (Attributes List) Records required for SSL certificate issuance. (see [below for nested schema](#nestedatt--wildcard_dns_records--ssl))
+
+<a id="nestedatt--wildcard_dns_records--dcv"></a>
+### Nested Schema for `wildcard_dns_records.dcv`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--wildcard_dns_records--origin"></a>
+### Nested Schema for `wildcard_dns_records.origin`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--wildcard_dns_records--origin_cname"></a>
+### Nested Schema for `wildcard_dns_records.origin_cname`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--wildcard_dns_records--pre_verification"></a>
+### Nested Schema for `wildcard_dns_records.pre_verification`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--wildcard_dns_records--ssl"></a>
+### Nested Schema for `wildcard_dns_records.ssl`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type (CNAME or TXT).
+- `value` (String) Record value.
+
+
+
+<a id="nestedatt--www_dns_records"></a>
+### Nested Schema for `www_dns_records`
+
+Read-Only:
+
+- `dcv` (Attributes) CNAME record for domain control validation. Null when the domain does not need it. (see [below for nested schema](#nestedatt--www_dns_records--dcv))
+- `origin` (Attributes) A record pointing the domain at its origin. Null when the domain does not need it. (see [below for nested schema](#nestedatt--www_dns_records--origin))
+- `origin_cname` (Attributes) CNAME record pointing the domain at its origin. Null when the domain does not need it. (see [below for nested schema](#nestedatt--www_dns_records--origin_cname))
+- `pre_verification` (Attributes) TXT record used for pre-verification. Null when the domain does not need it. (see [below for nested schema](#nestedatt--www_dns_records--pre_verification))
+- `ssl` (Attributes List) Records required for SSL certificate issuance. (see [below for nested schema](#nestedatt--www_dns_records--ssl))
+
+<a id="nestedatt--www_dns_records--dcv"></a>
+### Nested Schema for `www_dns_records.dcv`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--www_dns_records--origin"></a>
+### Nested Schema for `www_dns_records.origin`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--www_dns_records--origin_cname"></a>
+### Nested Schema for `www_dns_records.origin_cname`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--www_dns_records--pre_verification"></a>
+### Nested Schema for `www_dns_records.pre_verification`
+
+Read-Only:
+
+- `name` (String) Record name.
+- `type` (String) Record type.
+- `value` (String) Record value.
+
+
+<a id="nestedatt--www_dns_records--ssl"></a>
+### Nested Schema for `www_dns_records.ssl`
 
 Read-Only:
 

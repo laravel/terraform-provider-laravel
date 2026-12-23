@@ -34,6 +34,8 @@ func TestAccDomain_waitForVerification(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(addr, "hostname_status", "pending"),
 					resource.TestCheckResourceAttrSet(addr, "action_required"),
+					resource.TestCheckResourceAttr(addr, "www_dns_records.origin.name", "www."+name+"."+zone),
+					resource.TestCheckResourceAttr(addr, "wildcard_dns_records.origin.name", "*."+name+"."+zone),
 					// One check right away and one a minute later.
 					func(*terraform.State) error {
 						if d := time.Since(started); d < time.Minute {
@@ -110,6 +112,8 @@ resource "laravel_cloud_dns_record" "test" {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					testAccCheckDomainVerified(addr),
 					resource.TestCheckResourceAttr(addr, "wildcard_enabled", "true"),
+					resource.TestCheckResourceAttr(addr, "wildcard_dns_records.origin.name", "*."+name+"."+zone),
+					resource.TestCheckResourceAttrSet(addr, "dns_records.dcv.name"),
 				),
 			},
 		},

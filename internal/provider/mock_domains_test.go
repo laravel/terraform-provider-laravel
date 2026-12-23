@@ -7,9 +7,25 @@ import (
 )
 
 // hostStatuses is the verification state of one hostname, as the API reports
-// it for a domain's www. and wildcard subdomains.
+// it for a domain and for its www. and wildcard subdomains.
 func hostStatuses(status string) map[string]any {
 	return map[string]any{"hostname_status": status, "ssl_status": status, "origin_status": status}
+}
+
+// subdomainOf is a domain's www. or wildcard subdomain, as the API reports it.
+// A wildcard needs no verification records of its own.
+func subdomainOf(attrs map[string]any, sub, status string) map[string]any {
+	name := map[string]string{"www": "www.", "wildcard": "*."}[sub] + attrs["name"].(string)
+	host := hostStatuses(status)
+	records := map[string]any{
+		"ssl": []any{}, "pre_verification": nil, "origin_cname": nil, "dcv": nil,
+		"origin": map[string]any{"type": "A", "name": name, "value": "192.0.2.10"},
+	}
+	if sub == "www" {
+		records["pre_verification"] = map[string]any{"type": "TXT", "name": "_cf-custom-hostname." + name, "value": "www-token"}
+	}
+	host["dns_records"] = records
+	return host
 }
 
 func hostVerified(host map[string]any) bool {
@@ -44,7 +60,7 @@ func verifyHostnames(attrs map[string]any) {
 	}
 	for _, sub := range []string{"www", "wildcard"} {
 		if _, ok := attrs[sub].(map[string]any); ok {
-			attrs[sub] = hostStatuses("verified")
+			attrs[sub] = subdomainOf(attrs, sub, "verified")
 		}
 	}
 }
@@ -59,14 +75,14 @@ func seedDomain(body map[string]any, _ string) map[string]any {
 	}
 	a["redirect"], a["www"], a["wildcard"] = nil, nil, nil
 	if redirect, _ := body["www_redirect"].(string); redirect != "" {
-		a["www"] = hostStatuses("pending")
+		a["www"] = subdomainOf(a, "www", "pending")
 		if redirect == "root_to_www" {
 			a["redirect"] = redirect
 		}
 	}
 	a["wildcard_enabled"] = body["wildcard_enabled"] == true
 	if a["wildcard_enabled"] == true {
-		a["wildcard"] = hostStatuses("pending")
+		a["wildcard"] = subdomainOf(a, "wildcard", "pending")
 	}
 	a["downtime"] = body["verification_method"] != "pre_verification" && body["allow_downtime"] != false
 	a["type"] = "root"
@@ -130,7 +146,7 @@ func patchDomain(attrs, patch map[string]any) {
 		case redirect == "":
 			attrs["www"] = nil
 		case attrs["www"] == nil:
-			attrs["www"] = hostStatuses("pending")
+			attrs["www"] = subdomainOf(attrs, "www", "pending")
 			attrs["waiting_redirect"] = redirect
 		case redirect == "root_to_www":
 			attrs["redirect"] = redirect
@@ -142,7 +158,7 @@ func patchDomain(attrs, patch map[string]any) {
 		case !v:
 			attrs["wildcard"] = nil
 		case attrs["wildcard"] == nil:
-			attrs["wildcard"] = hostStatuses("pending")
+			attrs["wildcard"] = subdomainOf(attrs, "wildcard", "pending")
 		}
 	}
 	if v, ok := patch["verification_method"]; ok {
