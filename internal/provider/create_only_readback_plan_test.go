@@ -250,6 +250,46 @@ func TestCreateOnlyNoneReportedPlan(t *testing.T) {
 	}
 }
 
+// TestCreateOnlyNoneReportedAfterChangePlan: a value the resource had before
+// keeps it only while there is a recorded value to keep. Once the API reports
+// none and the configuration dropped it, configuring that former value is a
+// change.
+func TestCreateOnlyNoneReportedAfterChangePlan(t *testing.T) {
+	for _, c := range createOnlyCases() {
+		t.Run(c.name, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: c.config(baseURL, `"first"`)},
+					{
+						PreConfig:         func() { c.report(f, ptr("second")) },
+						Config:            c.config(baseURL, `"first"`),
+						ConfigPlanChecks:  planNothing(),
+						ConfigStateChecks: c.state(knownvalue.StringExact("second")),
+					},
+					{
+						PreConfig:         func() { c.report(f, nil) },
+						Config:            c.config(baseURL, `"first"`),
+						ConfigPlanChecks:  planNothing(),
+						ConfigStateChecks: c.state(knownvalue.StringExact("second")),
+					},
+					{
+						Config:            c.config(baseURL, ""),
+						ConfigPlanChecks:  c.plan(plancheck.ResourceActionUpdate),
+						ConfigStateChecks: c.state(knownvalue.Null()),
+					},
+					{
+						Config:            c.config(baseURL, `"first"`),
+						ConfigPlanChecks:  c.plan(plancheck.ResourceActionDestroyBeforeCreate),
+						ConfigStateChecks: c.state(knownvalue.StringExact("first")),
+					},
+				},
+			})
+		})
+	}
+}
+
 // TestCreateOnlyNotReadYet: a null that no refresh has confirmed, as when the
 // first plan after an upgrade skips the refresh, says nothing about the real
 // value, so adding one must not replace the resource.

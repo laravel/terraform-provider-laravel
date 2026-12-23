@@ -159,7 +159,8 @@ func (createOnlyReadBack) PlanModifyString(ctx context.Context, req planmodifier
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	if !same && !slices.Contains(values, req.ConfigValue.ValueString()) {
+	// Without a recorded value there is nothing to keep, whatever it was before.
+	if leftUnset(req.StateValue) || (!same && !slices.Contains(values, req.ConfigValue.ValueString())) {
 		resp.RequiresReplace = true
 		return
 	}
