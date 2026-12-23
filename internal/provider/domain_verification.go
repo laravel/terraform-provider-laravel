@@ -23,14 +23,20 @@ func verificationTimeout(m DomainResourceModel) int64 {
 	return m.VerificationTimeout.ValueInt64()
 }
 
-var errDomainNotVerified = errors.New("domain is not verified yet")
+var (
+	errDomainNotVerified = errors.New("domain is not verified yet")
+	errRedirectNotActive = errors.New("domain is verified but its redirect is not active yet")
+)
 
 // waitForDomainVerification asks Cloud to check the domain's DNS records until
-// it is verified, verification has failed, or timeoutMinutes have passed, and
-// returns the domain as it last was. Not verifying is a warning: the domain
-// exists, and an error would taint it, so the next apply would replace it and
-// its DNS records with it.
-func waitForDomainVerification(ctx context.Context, c *client.Client, id string, timeoutMinutes int64, diags *diag.Diagnostics) *client.DomainData {
+// it is verified, verification has failed, or the plan's timeout has passed,
+// and returns the domain as it last was. A root_to_www redirect has to be
+// active too, which can take a moment longer. Not getting there is a warning:
+// the domain exists, and an error would taint it, so the next apply would
+// replace it and its DNS records with it.
+func waitForDomainVerification(ctx context.Context, c *client.Client, id string, plan DomainResourceModel, diags *diag.Diagnostics) *client.DomainData {
+	timeoutMinutes := verificationTimeout(plan)
+	rootToWWW := plan.WWWRedirect.ValueString() == "root_to_www"
 	var domain *client.DomainData
 	// One check a minute, the first right away.
 	err := client.RetryOnConflict(ctx, int(timeoutMinutes)+1, domainVerifyInterval, func() error {
@@ -40,14 +46,24 @@ func waitForDomainVerification(ctx context.Context, c *client.Client, id string,
 		}
 		domain = d
 		if d.Attributes.Verified() {
+			if rootToWWW && d.Attributes.Redirect == nil {
+				return errRedirectNotActive
+			}
 			return nil
 		}
 		if a := d.Attributes.ActionRequired; a != nil && *a == "failed" {
 			return fmt.Errorf("verification failed")
 		}
 		return errDomainNotVerified
-	}, func(err error) bool { return errors.Is(err, errDomainNotVerified) })
+	}, func(err error) bool {
+		return errors.Is(err, errDomainNotVerified) || errors.Is(err, errRedirectNotActive)
+	})
 	if err == nil {
+		return domain
+	}
+	if errors.Is(err, errRedirectNotActive) {
+		diags.AddWarning("Domain redirect not active", fmt.Sprintf("Domain %s is verified, but Laravel Cloud did not report its "+
+			"root_to_www redirect within %d minutes. The next plan shows whether it is active.", id, timeoutMinutes))
 		return domain
 	}
 	detail := fmt.Sprintf("Domain %s was not verified within %d minutes", id, timeoutMinutes)

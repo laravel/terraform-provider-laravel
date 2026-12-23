@@ -4,14 +4,18 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
 const domainAddr = "laravel_cloud_domain.site"
@@ -90,9 +94,10 @@ func TestDomainSettingsInPlacePlan(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
-				Config:            domainConfig(baseURL, ""),
-				ConfigStateChecks: domainState("wildcard_enabled", knownvalue.Bool(false)),
-				Check:             domainInCloud(f, "", "", ""),
+				Config: domainConfig(baseURL, ""),
+				ConfigStateChecks: append(domainState("wildcard_enabled", knownvalue.Bool(false)),
+					domainState("www_redirect", knownvalue.StringExact("none"))...),
+				Check: domainInCloud(f, "", "", ""),
 			},
 			{
 				PreConfig:        settle,
@@ -120,8 +125,10 @@ func TestDomainSettingsInPlacePlan(t *testing.T) {
 				Check:            domainInCloud(f, "", "verified", "pending"),
 			},
 			{
-				PreConfig:        settle,
-				Config:           domainConfig(baseURL, `wildcard_enabled = false`),
+				PreConfig: settle,
+				Config: domainConfig(baseURL, `
+  www_redirect     = "none"
+  wildcard_enabled = false`),
 				ConfigPlanChecks: plansDomain(plancheck.ResourceActionUpdate),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					domainInCloud(f, "", "", ""),
@@ -145,7 +152,14 @@ func TestDomainSettingsUnverifiedPlan(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: domainConfig(baseURL, `www_redirect = "root_to_www"`)},
+			{
+				Config: domainConfig(baseURL, `www_redirect = "none"`),
+				Check:  domainInCloud(f, "", "", ""),
+			},
+			{
+				Config:           domainConfig(baseURL, `www_redirect = "root_to_www"`),
+				ConfigPlanChecks: plansDomain(plancheck.ResourceActionDestroyBeforeCreate),
+			},
 			{
 				Config:           domainConfig(baseURL, `www_redirect = "www_to_root"`),
 				ConfigPlanChecks: plansDomain(plancheck.ResourceActionDestroyBeforeCreate),
@@ -161,43 +175,61 @@ func TestDomainSettingsUnverifiedPlan(t *testing.T) {
 	})
 }
 
-// TestDomainSettingsUnknownPlan: a wildcard_enabled known only at apply time
+// TestDomainSettingsUnknownPlan: a setting known only at apply time
 // replaces a domain that is not verified and updates one that is. Planning an
 // update for the first would fail the apply once the value turned out to
-// change the wildcard.
+// change the domain.
 func TestDomainSettingsUnknownPlan(t *testing.T) {
-	f, baseURL := newFakeCloud(t)
-	// The value is unknown until the application it depends on is created.
-	config := func(app, condition string) string {
-		return domainConfig(baseURL, fmt.Sprintf("wildcard_enabled = laravel_cloud_application.%s.id %s", app, condition)) + fmt.Sprintf(`
+	// Each value is unknown until the application it depends on is created.
+	for setting, tc := range map[string]struct {
+		on, off       string
+		www, wildcard string
+		sent          map[string]any
+	}{
+		"wildcard_enabled": {
+			on:       `laravel_cloud_application.first.id != ""`,
+			off:      `laravel_cloud_application.second.id == ""`,
+			wildcard: "pending",
+			sent:     map[string]any{"wildcard_enabled": false},
+		},
+		"www_redirect": {
+			on:   `"${substr(laravel_cloud_application.first.id, 0, 0)}www_to_root"`,
+			off:  `"${substr(laravel_cloud_application.second.id, 0, 0)}none"`,
+			www:  "pending",
+			sent: map[string]any{"www_redirect": nil},
+		},
+	} {
+		t.Run(setting, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			config := func(app, value string) string {
+				return domainConfig(baseURL, setting+" = "+value) + fmt.Sprintf(`
 resource "laravel_cloud_application" %[1]q {
   name       = %[1]q
   repository = "acme/other"
   region     = "us-east-2"
 }
 `, app)
-	}
+			}
 
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{Config: domainConfig(baseURL, "")},
-			{
-				Config:           config("first", `!= ""`),
-				ConfigPlanChecks: plansDomain(plancheck.ResourceActionDestroyBeforeCreate),
-				Check:            resource.ComposeAggregateTestCheckFunc(domainInCloud(f, "", "", "pending"), domainPatches(f)),
-			},
-			{
-				PreConfig:        changeDomain(f, verifyDomain),
-				Config:           config("second", `== ""`),
-				ConfigPlanChecks: plansDomain(plancheck.ResourceActionUpdate),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					domainInCloud(f, "", "", ""),
-					domainPatches(f, map[string]any{"wildcard_enabled": false}),
-				),
-			},
-		},
-	})
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: domainConfig(baseURL, "")},
+					{
+						Config:           config("first", tc.on),
+						ConfigPlanChecks: plansDomain(plancheck.ResourceActionDestroyBeforeCreate),
+						Check:            resource.ComposeAggregateTestCheckFunc(domainInCloud(f, "", tc.www, tc.wildcard), domainPatches(f)),
+					},
+					{
+						PreConfig:        changeDomain(f, verifyDomain),
+						Config:           config("second", tc.off),
+						ConfigPlanChecks: plansDomain(plancheck.ResourceActionUpdate),
+						Check:            resource.ComposeAggregateTestCheckFunc(domainInCloud(f, "", "", ""), domainPatches(f, tc.sent)),
+					},
+				},
+			})
+		})
+	}
 }
 
 // TestDomainSettingsRefusedPlan: while a subdomain added to a live domain
@@ -217,7 +249,7 @@ func TestDomainSettingsRefusedPlan(t *testing.T) {
 			},
 			{
 				Config:      domainConfig(baseURL, `www_redirect = "root_to_www"`),
-				ExpectError: regexp.MustCompile(`(?s)wait until it and its\s+other\s+hostnames\s+are\s+verified.*-replace=ADDRESS`),
+				ExpectError: regexp.MustCompile(`(?s)wait until it and its\s+other\s+hostnames\s+are\s+verified`),
 			},
 			{
 				Config:            domainConfig(baseURL, `www_redirect = "www_to_root"`),
@@ -268,8 +300,8 @@ func TestDomainSettingsDriftPlan(t *testing.T) {
 }
 
 // TestDomainSettingsUnsetPlan: a redirect or wildcard added outside Terraform
-// is left alone while the configuration doesn't mention it, and removing
-// wildcard_enabled keeps the wildcard.
+// is recorded and kept while the configuration doesn't mention it, and removing
+// either setting from the configuration keeps what the domain has.
 func TestDomainSettingsUnsetPlan(t *testing.T) {
 	for _, redirect := range []string{"www_to_root", "root_to_www"} {
 		t.Run(redirect, func(t *testing.T) {
@@ -284,15 +316,29 @@ func TestDomainSettingsUnsetPlan(t *testing.T) {
 							patchDomain(attrs, map[string]any{"www_redirect": redirect, "wildcard_enabled": true})
 							verifyDomain(attrs)
 						}),
-						Config:            domainConfig(baseURL, ""),
-						ConfigPlanChecks:  plansNothing(),
-						ConfigStateChecks: domainState("wildcard_enabled", knownvalue.Bool(true)),
+						Config:           domainConfig(baseURL, ""),
+						ConfigPlanChecks: plansNothing(),
+						ConfigStateChecks: append(domainState("wildcard_enabled", knownvalue.Bool(true)),
+							domainState("www_redirect", knownvalue.StringExact(redirect))...),
 					},
-					{Config: domainConfig(baseURL, "wildcard_enabled = true"), ConfigPlanChecks: plansNothing()},
+					{
+						Config: domainConfig(baseURL, fmt.Sprintf(`
+  www_redirect     = %q
+  wildcard_enabled = true`, redirect)),
+						ConfigPlanChecks: plansNothing(),
+					},
 					{
 						Config:           domainConfig(baseURL, ""),
 						ConfigPlanChecks: plansNothing(),
 						Check:            domainPatches(f),
+					},
+					{
+						Config: domainConfig(baseURL, "wildcard_enabled = false"),
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction(domainAddr, plancheck.ResourceActionUpdate),
+							plancheck.ExpectKnownValue(domainAddr, tfjsonpath.New("www_redirect"), knownvalue.StringExact(redirect)),
+						}},
+						Check: domainPatches(f, map[string]any{"wildcard_enabled": false}),
 					},
 				},
 			})
@@ -314,45 +360,57 @@ func TestDomainSettingsImportPlan(t *testing.T) {
 	}
 }
 
-// TestDomainSettingsImportUnsettledPlan: while a subdomain added to a live
-// domain still verifies, its redirect can't be told, so an import is refused
-// instead of recording none. That holds for a wildcard too, even with the www.
-// subdomain verified: a root_to_www added along with it waits for both.
-func TestDomainSettingsImportUnsettledPlan(t *testing.T) {
-	refused := regexp.MustCompile(`(?s)still\s+verifying.*Import\s+the\s+domain\s+again`)
-	verifyWWW := func(attrs map[string]any) { attrs["www"] = hostStatuses("verified") }
+// TestDomainSettingsImportLivePlan: importing a live domain into a
+// configuration that doesn't mention its redirect plans nothing, so its www.
+// subdomain stays. While a subdomain added to it still verifies, the redirect
+// can't be told, even with the www. subdomain verified: a root_to_www added
+// along with a wildcard waits for both. The next refresh after that records it.
+func TestDomainSettingsImportLivePlan(t *testing.T) {
 	for _, redirect := range []string{"www_to_root", "root_to_www"} {
 		t.Run(redirect, func(t *testing.T) {
 			f, baseURL := newFakeCloud(t)
+			config := domainConfig(baseURL, "")
+			withoutDomain, _, _ := strings.Cut(config, `resource "laravel_cloud_domain"`)
+			var environmentID string
+			addLiveDomain := func() {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				attrs := seedDomain(map[string]any{"name": "example.com"}, "")
+				verifyDomain(attrs)
+				patchDomain(attrs, map[string]any{"www_redirect": redirect, "wildcard_enabled": true})
+				attrs["www"] = hostStatuses("verified")
+				f.objects["domain"] = map[string]map[string]any{"domain-live": attrs}
+				f.parents["domain"] = map[string]string{"domain-live": environmentID}
+			}
 			resource.Test(t, resource.TestCase{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Steps: []resource.TestStep{
-					{Config: domainConfig(baseURL, "")},
 					{
-						PreConfig: changeDomain(f, func(attrs map[string]any) {
-							verifyDomain(attrs)
-							patchDomain(attrs, map[string]any{"www_redirect": redirect, "wildcard_enabled": true})
-						}),
-						ResourceName: domainAddr,
-						ImportState:  true,
-						ExpectError:  refused,
-					},
-					{
-						PreConfig:    changeDomain(f, verifyWWW),
-						ResourceName: domainAddr,
-						ImportState:  true,
-						ExpectError:  refused,
-					},
-					{
-						PreConfig:    changeDomain(f, verifyDomain),
-						ResourceName: domainAddr,
-						ImportState:  true,
-						ImportStateCheck: func(states []*terraform.InstanceState) error {
-							if len(states) != 1 || states[0].Attributes["www_redirect"] != redirect {
-								return fmt.Errorf("imported %v, want one domain with www_redirect %s", states, redirect)
-							}
+						Config: withoutDomain,
+						Check: resource.TestCheckResourceAttrWith("laravel_cloud_environment.env", "id", func(id string) error {
+							environmentID = id
 							return nil
-						},
+						}),
+					},
+					{
+						PreConfig:          addLiveDomain,
+						Config:             config,
+						ResourceName:       domainAddr,
+						ImportState:        true,
+						ImportStateId:      "domain-live",
+						ImportStatePersist: true,
+					},
+					{
+						Config:            config,
+						ConfigPlanChecks:  plansNothing(),
+						ConfigStateChecks: domainState("www_redirect", knownvalue.Null()),
+					},
+					{
+						PreConfig:         changeDomain(f, verifyDomain),
+						Config:            config,
+						ConfigPlanChecks:  plansNothing(),
+						ConfigStateChecks: domainState("www_redirect", knownvalue.StringExact(redirect)),
+						Check:             domainPatches(f),
 					},
 				},
 			})
@@ -361,7 +419,8 @@ func TestDomainSettingsImportUnsettledPlan(t *testing.T) {
 }
 
 // TestDomainSettingsWaitPlan: with wait_for_verification on, adding a
-// subdomain to a verified domain waits for that subdomain to verify.
+// subdomain to a verified domain waits for that subdomain to verify, and for a
+// root_to_www redirect to be on, which happens after that.
 func TestDomainSettingsWaitPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 
@@ -422,4 +481,24 @@ func TestDomainVerificationMethodPlan(t *testing.T) {
 			},
 		},
 	})
+}
+
+// A root_to_www redirect that never turns on ends the wait with a warning of
+// its own, since nothing is left to do in DNS.
+func TestWaitForDomainVerification_RedirectNotActive(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	attrs := seedDomain(map[string]any{"name": "stuck.example.com"}, "")
+	verifyDomain(attrs)
+	patchDomain(attrs, map[string]any{"www_redirect": "root_to_www"})
+	f.objects["domain"] = map[string]map[string]any{"domain-1": attrs}
+
+	var diags diag.Diagnostics
+	plan := DomainResourceModel{WWWRedirect: types.StringValue("root_to_www"), VerificationTimeout: types.Int64Value(2)}
+	d := waitForDomainVerification(t.Context(), client.NewClient("test-token", client.WithBaseURL(baseURL)), "domain-1", plan, &diags)
+	if d == nil || !d.Attributes.Verified() || d.Attributes.Redirect != nil {
+		t.Errorf("domain = %+v, want it verified without a redirect", d)
+	}
+	if len(diags) != 1 || diags[0].Severity() != diag.SeverityWarning || diags[0].Summary() != "Domain redirect not active" {
+		t.Errorf("diagnostics = %v, want one warning that the redirect is not active", diags)
+	}
 }

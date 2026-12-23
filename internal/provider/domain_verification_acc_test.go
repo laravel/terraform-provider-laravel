@@ -91,7 +91,10 @@ resource "laravel_cloud_dns_record" "test" {
 		Steps: []resource.TestStep{
 			{
 				Config: config(""),
-				Check:  resource.TestCheckResourceAttr(addr, "wildcard_enabled", "false"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(addr, "wildcard_enabled", "false"),
+					resource.TestCheckResourceAttr(addr, "www_redirect", "none"),
+				),
 			},
 			{
 				Config: config(`

@@ -27,9 +27,17 @@ func domainFullyVerified(attrs map[string]any) bool {
 	return hostVerified(attrs)
 }
 
-// verifyDomain marks every hostname of the domain verified. A root_to_www
-// redirect that was waiting for its www. subdomain takes effect.
+// verifyDomain marks every hostname of the domain verified and turns on a
+// root_to_www redirect that was waiting for that.
 func verifyDomain(attrs map[string]any) {
+	verifyHostnames(attrs)
+	if attrs["waiting_redirect"] == "root_to_www" {
+		attrs["redirect"] = "root_to_www"
+	}
+	delete(attrs, "waiting_redirect")
+}
+
+func verifyHostnames(attrs map[string]any) {
 	attrs["stage"], attrs["action_required"] = "origin", nil
 	for k, v := range hostStatuses("verified") {
 		attrs[k] = v
@@ -39,10 +47,6 @@ func verifyDomain(attrs map[string]any) {
 			attrs[sub] = hostStatuses("verified")
 		}
 	}
-	if attrs["waiting_redirect"] == "root_to_www" {
-		attrs["redirect"] = "root_to_www"
-	}
-	delete(attrs, "waiting_redirect")
 }
 
 // seedDomain creates a domain with nothing verified yet. The API reports
@@ -149,7 +153,8 @@ func patchDomain(attrs, patch map[string]any) {
 // checkDomain answers POST /domains/{id}/verify, which checks a domain's DNS
 // records. Every new domain verifies on its third check and a subdomain added
 // to a verified domain on its first, except those of a domain named never.*,
-// whose records are never created.
+// whose records are never created. A root_to_www redirect waiting for them is
+// on by the check after that, except on a domain named stuck.*.
 func (f *fakeCloud) checkDomain(spec crudSpec) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -160,9 +165,14 @@ func (f *fakeCloud) checkDomain(spec crudSpec) http.HandlerFunc {
 			writeError(w, http.StatusNotFound, fmt.Errorf("domain not found"))
 			return
 		}
-		if f.busy[id] > 0 {
+		name, _ := attrs["name"].(string)
+		switch {
+		case f.busy[id] > 0:
 			f.busy[id]--
-		} else if name, _ := attrs["name"].(string); !strings.HasPrefix(name, "never.") {
+		case strings.HasPrefix(name, "never."):
+		case !domainFullyVerified(attrs) || strings.HasPrefix(name, "stuck."):
+			verifyHostnames(attrs)
+		default:
 			verifyDomain(attrs)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": f.dataWithParent(spec, id, attrs)})
