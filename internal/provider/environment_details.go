@@ -60,7 +60,6 @@ func mapDetailsToState(env *client.EnvironmentData, state *EnvironmentResourceMo
 	state.UsesHibernation = types.BoolPointerValue(a.UsesHibernation)
 	state.CreatedFromAutomation = types.BoolValue(a.CreatedFromAutomation)
 	state.PullRequest = pullRequestFromAPI(a.PullRequest)
-	state.ClusterID = types.StringPointerValue(a.ClusterID)
 	state.AwsTrustPolicy = types.StringPointerValue(a.AwsTrustPolicy)
 }
 
@@ -68,6 +67,7 @@ func mapDetailsToState(env *client.EnvironmentData, state *EnvironmentResourceMo
 func setUnknownDetailsFromAPI(plan *EnvironmentResourceModel, env *client.EnvironmentData) {
 	var api EnvironmentResourceModel
 	mapDetailsToState(env, &api)
+	api.ClusterID = types.StringPointerValue(env.Attributes.ClusterID)
 	api.EdgeNetworkID = types.StringPointerValue(env.Attributes.EdgeNetworkID)
 	keepUnknownDetails(plan, api)
 }

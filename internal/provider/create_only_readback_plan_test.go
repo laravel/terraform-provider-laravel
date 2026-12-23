@@ -83,6 +83,19 @@ func createOnlyCases() []createOnlyCase {
 				}
 			},
 		},
+		{
+			name: "environment cluster", addr: "laravel_cloud_environment.staging", attribute: "cluster_id",
+			config: func(baseURL, e string) string {
+				return clusterApplicationConfig(baseURL, "", set("cluster_id", e))
+			},
+			report: func(f *fakeCloud, value *string) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				for _, env := range f.envs {
+					env.Attributes.ClusterID = value
+				}
+			},
+		},
 	}
 }
 
@@ -365,7 +378,7 @@ func TestCreateOnlyUpdateWhileDifferentPlan(t *testing.T) {
 			updated := strings.NewReplacer(
 				`"1gb"`, `"2gb"`,
 				`"mysql-flex-1gb"`, `"mysql-flex-2gb"`,
-				`edge_network_id =`, "color = \"green\"\n  edge_network_id =",
+				`branch         = "staging"`, "branch         = \"staging\"\n  color          = \"green\"",
 			).Replace(config)
 			resource.Test(t, resource.TestCase{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,

@@ -112,12 +112,22 @@ resource "laravel_cloud_environment" "staging" {
 `, app, production, staging)
 	}
 	refused := regexp.MustCompile(`cluster_id cannot be changed on the default environment`)
+	setCluster := func(f *fakeCloud, id *string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, env := range f.envs {
+			env.Attributes.ClusterID = id
+		}
+	}
 
 	t.Run("shared compute", func(t *testing.T) {
 		_, baseURL := newFakeCloud(t)
 		resource.Test(t, resource.TestCase{
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			Steps: []resource.TestStep{
+				// Taken over with an empty string, which is no cluster.
+				{Config: config(baseURL, "", `cluster_id = ""`, "")},
+				{Config: config(baseURL, "", `cluster_id = ""`, ""), ConfigPlanChecks: planNothing()},
 				{Config: config(baseURL, "", "", "")},
 				{
 					Config:      config(baseURL, "", `cluster_id = "dc-1"`, ""),
@@ -135,12 +145,19 @@ resource "laravel_cloud_environment" "staging" {
 	})
 
 	t.Run("dedicated cluster", func(t *testing.T) {
-		_, baseURL := newFakeCloud(t)
+		f, baseURL := newFakeCloud(t)
 		const app = `cluster_id = "dc-1"`
 		resource.Test(t, resource.TestCase{
 			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 			Steps: []resource.TestStep{
-				{Config: config(baseURL, app, `cluster_id = "dc-1"`, "")},
+				{
+					// Taken over without one, it records where it runs.
+					Config: config(baseURL, app, "", ""),
+					ConfigStateChecks: []statecheck.StateCheck{
+						statecheck.ExpectKnownValue("laravel_cloud_environment.production", tfjsonpath.New("cluster_id"), knownvalue.StringExact("dc-1")),
+					},
+				},
+				{Config: config(baseURL, app, `cluster_id = "dc-1"`, ""), ConfigPlanChecks: planNothing()},
 				{
 					Config:      config(baseURL, app, `cluster_id = "dc-2"`, ""),
 					ExpectError: refused,
@@ -155,6 +172,21 @@ resource "laravel_cloud_environment" "preview" {
   branch         = "preview"
 }
 `,
+					ExpectError: refused,
+				},
+				{
+					// The configuration did not change, so nothing is replaced
+					// and nothing refused.
+					PreConfig:        func() { setCluster(f, ptr("dc-3")) },
+					Config:           config(baseURL, app, `cluster_id = "dc-1"`, ""),
+					ConfigPlanChecks: planNothing(),
+				},
+				{
+					Config:           config(baseURL, app, `cluster_id = "dc-3"`, ""),
+					ConfigPlanChecks: planNothing(),
+				},
+				{
+					Config:      config(baseURL, app, `cluster_id = "dc-2"`, ""),
 					ExpectError: refused,
 				},
 			},
@@ -176,8 +208,7 @@ resource "laravel_cloud_environment" "preview" {
 }
 
 // TestEnvironmentSharedComputeUpdatePlan: on shared compute cluster_id is null,
-// so an unrelated change plans it unknown. That must update the environment in
-// place, not replace it.
+// and an unrelated change must update the environment in place, not replace it.
 func TestEnvironmentSharedComputeUpdatePlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	const addr = "laravel_cloud_environment.staging"
