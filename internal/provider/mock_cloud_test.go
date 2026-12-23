@@ -68,6 +68,13 @@ type fakeCloud struct {
 	// WebSocket application by relationship name, reported only when the GET
 	// asks for them with include, as the API does.
 	attachments map[string]map[string]string
+	// primaryDomains holds the primary domain of each environment that has
+	// one, by environment ID; see mock_primary_domain_test.go.
+	// primaryDomainWrites counts the calls that set or clear one, and
+	// hidePrimaryDomain leaves it out of responses.
+	primaryDomains      map[string]string
+	primaryDomainWrites int
+	hidePrimaryDomain   bool
 	// cannotHibernate marks environments whose app instance has a size that
 	// cannot hibernate (a Pro size), by environment ID.
 	cannotHibernate map[string]bool
@@ -266,6 +273,8 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 		busy:          map[string]int{},
 		queued:        map[string]*fakeQueuedDeployment{},
 		forbidDeletes: map[string]int{},
+
+		primaryDomains: map[string]string{},
 	}
 
 	// The fake answers busy for a request or two, not twenty minutes, so the
@@ -329,6 +338,7 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 	f.registerEnvironmentExtraRoutes(mux)
 	f.registerEdgeNetworkRuleRoutes(mux)
 	f.registerInternalNetworkingRoutes(mux)
+	f.registerPrimaryDomainRoutes(mux)
 	f.registerOrganizationDomainRoutes(mux)
 
 	// Pacing would only slow the fake down; TestRateLimitedReadsPlan covers
@@ -949,6 +959,9 @@ func (f *fakeCloud) getEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.Contains(include, "bucketKeys") {
 		doc.Data.Relationships.BucketKeys = f.attachedBucketKeys(id)
+	}
+	if strings.Contains(include, "primaryDomain") && !f.hidePrimaryDomain {
+		doc.Data.Relationships.PrimaryDomain = f.primaryDomain(id)
 	}
 	writeJSON(w, http.StatusOK, f.withSecretsRelationship(r, id, doc))
 }
