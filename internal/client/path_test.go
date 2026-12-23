@@ -49,6 +49,7 @@ var notIDs = map[string]map[int]string{
 	"ListIPAddresses":     {1: "region is a query value"},
 	"ListDatabasePresets": {1: "the database type is a query value", 2: "region is a query value"},
 	"SealSecretValue":     {1: "the plaintext is sealed into a request body"},
+	"SetPrimaryDomain":    {2: "the domain is sent in the request body"},
 	"Do":                  {1: "the HTTP method"},
 }
 

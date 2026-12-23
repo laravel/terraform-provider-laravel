@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -64,11 +65,13 @@ func TestAccDomain_waitForVerification(t *testing.T) {
 	})
 }
 
-// A domain that verifies, with its A record made from dns_records, gains a
-// wildcard in place and stays verified. The wildcard's own records are never
-// made, so it stays pending, and the test can't change the domain again:
-// Laravel Cloud refuses that until the wildcard verifies.
-func TestAccDomain_wildcardInPlace(t *testing.T) {
+// A domain that verifies, with its A record made from dns_records, becomes its
+// environment's primary domain, again after it is cleared outside Terraform,
+// and stays when that resource is destroyed. It then gains a wildcard in place
+// and stays verified. The wildcard's own records are never made, so it stays
+// pending, and the test can't change the domain again: Laravel Cloud refuses
+// that until the wildcard verifies.
+func TestAccDomain_verified(t *testing.T) {
 	name := testAccName()
 	zone := testAccFixture(t, "LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN")
 	const addr = "laravel_cloud_domain.test"
@@ -87,6 +90,33 @@ resource "laravel_cloud_dns_record" "test" {
 `, zone, name)
 	}
 
+	const primaryAddr = "laravel_cloud_environment_primary_domain.test"
+	withPrimary := config("") + `
+resource "laravel_cloud_environment_primary_domain" "test" {
+  environment_id = laravel_cloud_environment.test.id
+  domain_id      = laravel_cloud_domain.test.id
+}
+`
+	var envID string
+	primaryIs := func(set bool) resource.TestCheckFunc {
+		return func(s *terraform.State) error {
+			domain := s.RootModule().Resources[addr].Primary
+			envID = domain.Attributes["environment_id"]
+			want := ""
+			if set {
+				want = domain.ID
+			}
+			primary, err := testAccClient().GetPrimaryDomain(context.Background(), envID)
+			if err != nil {
+				return err
+			}
+			if !primary.Reported || primary.RelatedID() != want {
+				return fmt.Errorf("the API reports the primary domain %+v, want %q", primary, want)
+			}
+			return nil
+		}
+	}
+
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -102,7 +132,32 @@ resource "laravel_cloud_dns_record" "test" {
 				Config: config(`
   wait_for_verification = true
   verification_timeout  = 15`),
-				Check: testAccCheckDomainVerified(addr),
+				Check: resource.ComposeAggregateTestCheckFunc(testAccCheckDomainVerified(addr), primaryIs(false)),
+			},
+			{
+				Config: withPrimary,
+				Check:  primaryIs(true),
+			},
+			{
+				ResourceName:      primaryAddr,
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				PreConfig: func() {
+					if err := testAccClient().ClearPrimaryDomain(context.Background(), envID); err != nil {
+						t.Fatalf("clearing the primary domain outside Terraform: %v", err)
+					}
+				},
+				Config: withPrimary,
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(primaryAddr, plancheck.ResourceActionCreate),
+				}},
+				Check: primaryIs(true),
+			},
+			{
+				Config: config(""),
+				Check:  resource.ComposeAggregateTestCheckFunc(testAccCheckDomainVerified(addr), primaryIs(false)),
 			},
 			{
 				Config: config("wildcard_enabled = true"),

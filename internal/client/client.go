@@ -44,6 +44,7 @@ type Client struct {
 	// pacing is off.
 	maxPerMinute, maxCreatePerMinute    int
 	limitAll, limitCreate, limitCommand *limiter
+	primaryDomains                      primaryDomainsSet
 }
 
 // NewClient creates a new Laravel Cloud API client.

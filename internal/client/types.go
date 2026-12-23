@@ -1488,6 +1488,8 @@ type EnvironmentRelationships struct {
 	Cache                *Relationship `json:"cache,omitempty"`
 	WebsocketApplication *Relationship `json:"websocketApplication,omitempty"`
 	BucketKeys           *BucketKeys   `json:"bucketKeys,omitempty"`
+	// PrimaryDomain is requested only by GetPrimaryDomain.
+	PrimaryDomain *Relationship `json:"primaryDomain,omitempty"`
 }
 
 // BucketKeys lists the bucket access keys attached to an environment, in no
