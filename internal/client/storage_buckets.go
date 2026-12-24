@@ -4,8 +4,11 @@ import (
 	"context"
 )
 
-func (c *Client) ListStorageBuckets(ctx context.Context) ([]StorageBucketData, error) {
-	return listAll[StorageBucketData](ctx, c, Pathf("/buckets"))
+// ListStorageBuckets returns the organization's buckets. filters maps "type",
+// "status" and "visibility" to a value each must contain; the API matches them
+// as substrings, not exactly.
+func (c *Client) ListStorageBuckets(ctx context.Context, filters map[string]string) ([]StorageBucketData, error) {
+	return listAll[StorageBucketData](ctx, c, Pathf("/buckets").withQuery(filterQuery(filters)))
 }
 
 func (c *Client) GetStorageBucket(ctx context.Context, id string) (*StorageBucketData, error) {

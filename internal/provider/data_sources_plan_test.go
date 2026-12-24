@@ -403,8 +403,8 @@ func TestCachesDataSourcePlan(t *testing.T) {
 	f.mu.Lock()
 	f.objects["cache"][shop.ID]["status"] = "available"
 	f.objects["cache"][sessions.ID]["status"] = "available"
-	f.objects["cache"][blog.ID]["created_at"] = "2026-01-01T09:00:00.000000Z"
-	f.objects["cache"][sessions.ID]["created_at"] = "2026-01-02T09:00:00.000000Z"
+	f.objects["cache"][sessions.ID]["created_at"] = "2026-01-01T09:00:00.000000Z"
+	f.objects["cache"][blog.ID]["created_at"] = "2026-01-02T09:00:00.000000Z"
 	f.objects["cache"][shop.ID]["created_at"] = "2026-01-03T09:00:00.000000Z"
 	f.mu.Unlock()
 
@@ -436,8 +436,8 @@ data "laravel_cloud_caches" "none" {
 `,
 		[]statecheck.StateCheck{
 			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("caches"), knownvalue.ListExact([]knownvalue.Check{
-				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-cache")}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-sessions")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-cache")}),
 				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-cache")}),
 			})),
 			statecheck.ExpectKnownValue(ds+".creating", tfjsonpath.New("caches"), knownvalue.ListExact([]knownvalue.Check{
@@ -479,6 +479,185 @@ func seedCache(t *testing.T, baseURL string, req client.CreateCacheRequest) *cli
 		t.Fatalf("creating cache %s: %v", req.Name, err)
 	}
 	return cache
+}
+
+// TestStorageBucketsDataSourcePlan covers the type, status and visibility
+// filters, which the API applies, and the name filter, which the provider
+// applies because the API has none. It also covers a filter that matches
+// nothing, a bucket without URLs, every attribute read back, and the list
+// oldest first, which is not the order the API returns, nor name or ID order.
+func TestStorageBucketsDataSourcePlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	hint := "weur"
+	uploads := seedStorageBucket(t, baseURL, client.CreateStorageBucketRequest{
+		Name: "shop-uploads", Visibility: "public", Jurisdiction: "default", LocationHint: &hint,
+	})
+	invoices := seedStorageBucket(t, baseURL, client.CreateStorageBucketRequest{
+		Name: "shop-invoices", Visibility: "private", Jurisdiction: "eu",
+	})
+	backups := seedStorageBucket(t, baseURL, client.CreateStorageBucketRequest{
+		Name: "backups", Visibility: "private", Jurisdiction: "default",
+	})
+	f.mu.Lock()
+	f.objects["storage_bucket"][uploads.ID]["endpoint"] = "https://s3.test.local"
+	f.objects["storage_bucket"][uploads.ID]["url"] = "https://uploads.test.local"
+	f.objects["storage_bucket"][backups.ID]["status"] = "creating"
+	f.objects["storage_bucket"][invoices.ID]["created_at"] = "2026-01-01T09:00:00.000000Z"
+	f.objects["storage_bucket"][backups.ID]["created_at"] = "2026-01-02T09:00:00.000000Z"
+	f.objects["storage_bucket"][uploads.ID]["created_at"] = "2026-01-03T09:00:00.000000Z"
+	f.mu.Unlock()
+
+	const ds = "data.laravel_cloud_storage_buckets"
+	runDataSourcePlan(t, baseURL, `
+data "laravel_cloud_storage_buckets" "all" {}
+
+data "laravel_cloud_storage_buckets" "creating" {
+  status = "creating"
+}
+
+data "laravel_cloud_storage_buckets" "shops" {
+  name = "Shop"
+  type = "r2"
+}
+
+data "laravel_cloud_storage_buckets" "public" {
+  visibility = "public"
+}
+
+data "laravel_cloud_storage_buckets" "other_type" {
+  type = "no-such-type"
+}
+
+data "laravel_cloud_storage_buckets" "none" {
+  name = "billing"
+}
+`,
+		[]statecheck.StateCheck{
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("buckets"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-invoices")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("backups")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-uploads")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".creating", tfjsonpath.New("buckets"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("backups")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".shops", tfjsonpath.New("buckets"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id":           knownvalue.StringExact(invoices.ID),
+					"jurisdiction": knownvalue.StringExact("eu"),
+					"endpoint":     knownvalue.Null(),
+					"url":          knownvalue.Null(),
+				}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact(uploads.ID)}),
+			})),
+			statecheck.ExpectKnownValue(ds+".public", tfjsonpath.New("buckets"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectExact(map[string]knownvalue.Check{
+					"id":            knownvalue.StringExact(uploads.ID),
+					"name":          knownvalue.StringExact("shop-uploads"),
+					"type":          knownvalue.StringExact("cloudflare_r2"),
+					"status":        knownvalue.StringExact("available"),
+					"visibility":    knownvalue.StringExact("public"),
+					"jurisdiction":  knownvalue.StringExact("default"),
+					"location_hint": knownvalue.StringExact("weur"),
+					"endpoint":      knownvalue.StringExact("https://s3.test.local"),
+					"url":           knownvalue.StringExact("https://uploads.test.local"),
+					"created_at":    knownvalue.StringExact("2026-01-03T09:00:00.000000Z"),
+				}),
+			})),
+			statecheck.ExpectKnownValue(ds+".other_type", tfjsonpath.New("buckets"), knownvalue.ListSizeExact(0)),
+			statecheck.ExpectKnownValue(ds+".none", tfjsonpath.New("buckets"), knownvalue.ListSizeExact(0)),
+		})
+}
+
+// TestStorageBucketKeysDataSourcePlan covers a bucket's keys read under its own
+// ID only, two keys with the same name, which the API allows, the name filter,
+// which the provider applies because the API has none, a filter that matches
+// nothing, every attribute read back, and the list oldest first, which is not
+// the order the API returns, nor name or ID order.
+func TestStorageBucketKeysDataSourcePlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	uploads := seedStorageBucket(t, baseURL, client.CreateStorageBucketRequest{
+		Name: "uploads", Visibility: "private", Jurisdiction: "default",
+	})
+	backups := seedStorageBucket(t, baseURL, client.CreateStorageBucketRequest{
+		Name: "backups", Visibility: "private", Jurisdiction: "default",
+	})
+	key := func(name, permission, createdAt string) map[string]any {
+		return map[string]any{
+			"name": name, "permission": permission, "created_at": createdAt,
+			"access_key_id": "AKIATEST0002", "access_key_secret": "listed-key-secret",
+		}
+	}
+	f.mu.Lock()
+	// Replace the keys the buckets came with, to know every ID and date.
+	for _, id := range slices.Concat(f.children["storage_bucket_key:"+uploads.ID], f.children["storage_bucket_key:"+backups.ID]) {
+		delete(f.objects["storage_bucket_key"], id)
+	}
+	f.children["storage_bucket_key:"+uploads.ID] = []string{"key-101", "key-102", "key-103"}
+	f.children["storage_bucket_key:"+backups.ID] = []string{"key-104"}
+	f.objects["storage_bucket_key"]["key-101"] = key("app", "read_write", "2026-01-03T09:00:00.000000Z")
+	f.objects["storage_bucket_key"]["key-102"] = key("app", "read_only", "2026-01-01T09:00:00.000000Z")
+	f.objects["storage_bucket_key"]["key-103"] = key("reports", "read_only", "2026-01-02T09:00:00.000000Z")
+	f.objects["storage_bucket_key"]["key-104"] = key("app", "read_write", "2026-01-01T09:00:00.000000Z")
+	f.mu.Unlock()
+
+	const ds = "data.laravel_cloud_storage_bucket_keys"
+	runDataSourcePlan(t, baseURL, fmt.Sprintf(`
+data "laravel_cloud_storage_bucket_keys" "all" {
+  bucket_id = %[1]q
+}
+
+data "laravel_cloud_storage_bucket_keys" "app" {
+  bucket_id = %[1]q
+  name      = "Ap"
+}
+
+data "laravel_cloud_storage_bucket_keys" "backups" {
+  bucket_id = %[2]q
+}
+
+data "laravel_cloud_storage_bucket_keys" "none" {
+  bucket_id = %[1]q
+  name      = "billing"
+}
+`, uploads.ID, backups.ID),
+		[]statecheck.StateCheck{
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("id"), knownvalue.StringExact(uploads.ID)),
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("keys"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("key-102")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("key-103")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("key-101")}),
+			})),
+			// ObjectExact also proves that no credentials are read.
+			statecheck.ExpectKnownValue(ds+".app", tfjsonpath.New("keys"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectExact(map[string]knownvalue.Check{
+					"id":         knownvalue.StringExact("key-102"),
+					"name":       knownvalue.StringExact("app"),
+					"permission": knownvalue.StringExact("read_only"),
+					"created_at": knownvalue.StringExact("2026-01-01T09:00:00.000000Z"),
+				}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id":         knownvalue.StringExact("key-101"),
+					"permission": knownvalue.StringExact("read_write"),
+				}),
+			})),
+			statecheck.ExpectKnownValue(ds+".backups", tfjsonpath.New("keys"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("key-104")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".none", tfjsonpath.New("keys"), knownvalue.ListSizeExact(0)),
+		})
+}
+
+// seedStorageBucket creates a bucket, which always comes with a key.
+func seedStorageBucket(t *testing.T, baseURL string, req client.CreateStorageBucketRequest) *client.StorageBucketData {
+	t.Helper()
+	req.KeyName, req.KeyPermission = "initial", "read_write"
+	c := client.NewClient("test-token", client.WithBaseURL(baseURL))
+	bucket, err := c.CreateStorageBucket(t.Context(), req)
+	if err != nil {
+		t.Fatalf("creating storage bucket %s: %v", req.Name, err)
+	}
+	return bucket
 }
 
 // TestEdgeNetworksDataSourcePlan covers the filters and the list oldest first,

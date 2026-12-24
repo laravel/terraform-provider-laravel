@@ -145,6 +145,8 @@ token instead of guessing which organization to manage.
 | `laravel_cloud_database_clusters` | Database clusters in the organization |
 | `laravel_cloud_databases` | Databases of a database cluster |
 | `laravel_cloud_caches` | Caches in the organization |
+| `laravel_cloud_storage_buckets` | Object storage buckets in the organization |
+| `laravel_cloud_storage_bucket_keys` | Access keys of an object storage bucket |
 | `laravel_cloud_instance_sizes` | Available instance sizes |
 | `laravel_cloud_database_types` | Available database types |
 | `laravel_cloud_database_presets` | Database cluster presets for a type and region |

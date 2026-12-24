@@ -263,6 +263,77 @@ data "laravel_cloud_caches" "none" {
 	})
 }
 
+// TestAccStorageBucketsDataSource_filters creates a bucket with a second key,
+// finds the bucket by name and visibility, and finds the key by name among the
+// bucket's keys.
+func TestAccStorageBucketsDataSource_filters(t *testing.T) {
+	name := testAccName()
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccStorageBucketKeyResourceConfig(name, name+"-reader", "read_only") + `
+data "laravel_cloud_storage_buckets" "test" {
+  name       = laravel_cloud_storage_bucket.test.name
+  type       = "r2"
+  visibility = "private"
+}
+
+data "laravel_cloud_storage_buckets" "public" {
+  name       = laravel_cloud_storage_bucket.test.name
+  visibility = "public"
+}
+
+data "laravel_cloud_storage_buckets" "none" {
+  name = "tfacc-no-such-bucket"
+}
+
+data "laravel_cloud_storage_bucket_keys" "all" {
+  bucket_id  = laravel_cloud_storage_bucket.test.id
+  depends_on = [laravel_cloud_storage_bucket_key.test]
+}
+
+data "laravel_cloud_storage_bucket_keys" "reader" {
+  bucket_id = laravel_cloud_storage_bucket.test.id
+  name      = laravel_cloud_storage_bucket_key.test.name
+}
+
+data "laravel_cloud_storage_bucket_keys" "none" {
+  bucket_id = laravel_cloud_storage_bucket.test.id
+  name      = "tfacc-no-such-key"
+}
+`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_buckets.test", "buckets.#", "1"),
+					resource.TestCheckResourceAttrPair("data.laravel_cloud_storage_buckets.test", "buckets.0.id",
+						"laravel_cloud_storage_bucket.test", "id"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_buckets.test", "buckets.0.name", name),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_buckets.test", "buckets.0.type", "cloudflare_r2"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_buckets.test", "buckets.0.visibility", "private"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_buckets.test", "buckets.0.jurisdiction", "default"),
+					resource.TestCheckResourceAttrPair("data.laravel_cloud_storage_buckets.test", "buckets.0.location_hint",
+						"laravel_cloud_storage_bucket.test", "location_hint"),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_storage_buckets.test", "buckets.0.status"),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_storage_buckets.test", "buckets.0.created_at"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_buckets.public", "buckets.#", "0"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_buckets.none", "buckets.#", "0"),
+
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_bucket_keys.all", "keys.#", "2"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_bucket_keys.reader", "keys.#", "1"),
+					resource.TestCheckResourceAttrPair("data.laravel_cloud_storage_bucket_keys.reader", "keys.0.id",
+						"laravel_cloud_storage_bucket_key.test", "id"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_bucket_keys.reader", "keys.0.name", name+"-reader"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_bucket_keys.reader", "keys.0.permission", "read_only"),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_storage_bucket_keys.reader", "keys.0.created_at"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_storage_bucket_keys.none", "keys.#", "0"),
+				),
+			},
+		},
+	})
+}
+
 // TestAccDataSources_catalogs reads the data sources that list what Laravel
 // Cloud offers. They create nothing, so the test only checks that each answers
 // with the values the other acceptance tests rely on, and that the region

@@ -246,7 +246,7 @@ func init() {
 		Dependencies: []string{"laravel_cloud_application"},
 		F: func(string) error {
 			c := testAccClient()
-			buckets, err := c.ListStorageBuckets(ctx)
+			buckets, err := c.ListStorageBuckets(ctx, nil)
 			if err != nil {
 				return err
 			}
