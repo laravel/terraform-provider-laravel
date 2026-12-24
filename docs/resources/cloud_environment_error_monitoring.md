@@ -3,12 +3,12 @@
 page_title: "laravel_cloud_environment_error_monitoring Resource - Laravel Cloud"
 subcategory: ""
 description: |-
-  Manages an environment's error monitoring, which captures the errors its application reports as issues in Laravel Cloud. It is on by default in new applications, so use this resource to turn it off or to change what error reports include. It is not available for every framework. Changes take effect on the environment's next deployment. Declare this resource once per environment. Destroying it turns error monitoring off, and Laravel Cloud keeps the settings.
+  Manages an environment's error monitoring, which captures the errors its application reports as issues in Laravel Cloud. It is on by default in new applications, so use this resource to turn it off or to change what error reports include. It is not available for every framework, or for a static site. Changes take effect on the environment's next deployment. Declare this resource once per environment. Destroying it turns error monitoring off, and Laravel Cloud keeps the settings.
 ---
 
 # laravel_cloud_environment_error_monitoring (Resource)
 
-Manages an environment's error monitoring, which captures the errors its application reports as issues in Laravel Cloud. It is on by default in new applications, so use this resource to turn it off or to change what error reports include. It is not available for every framework. Changes take effect on the environment's next deployment. Declare this resource once per environment. Destroying it turns error monitoring off, and Laravel Cloud keeps the settings.
+Manages an environment's error monitoring, which captures the errors its application reports as issues in Laravel Cloud. It is on by default in new applications, so use this resource to turn it off or to change what error reports include. It is not available for every framework, or for a static site. Changes take effect on the environment's next deployment. Declare this resource once per environment. Destroying it turns error monitoring off, and Laravel Cloud keeps the settings.
 
 ~> **Beta:** This provider is in beta and may change between releases.
 

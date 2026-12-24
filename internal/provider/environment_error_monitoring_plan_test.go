@@ -7,11 +7,16 @@ import (
 	"strings"
 	"testing"
 
+	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"github.com/hashicorp/terraform-plugin-testing/tfversion"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
@@ -113,7 +118,7 @@ func TestEnvironmentErrorMonitoringPlan(t *testing.T) {
 			{
 				// Left out, the settings stay.
 				Config:           errorMonitoringConfig(baseURL, ""),
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				ConfigPlanChecks: planNothing(),
 			},
 			{
 				// One redaction removed and another added outside Terraform.
@@ -230,29 +235,133 @@ func TestEnvironmentErrorMonitoringDefaultRedactionsPlan(t *testing.T) {
 	})
 }
 
-// TestEnvironmentErrorMonitoringUnavailablePlan covers an environment whose
-// framework has no error monitoring.
-func TestEnvironmentErrorMonitoringUnavailablePlan(t *testing.T) {
+// TestEnvironmentErrorMonitoringIgnoreChangesPlan sends the recorded value of
+// a setting that is listed in ignore_changes, not the configured one.
+func TestEnvironmentErrorMonitoringIgnoreChangesPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
-	unavailable := func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, env := range f.envs {
-			env.Attributes.ErrorMonitoring = nil
-		}
-	}
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: errorMonitoringConfig(baseURL, "")},
 			{
-				PreConfig:   unavailable,
-				Config:      errorMonitoringConfig(baseURL, ""),
+				Config: errorMonitoringConfig(baseURL, `capture_request_payload = false
+  redact_request_payload_fields = ["tax_id"]`),
+				Check: errorMonitoringWrites(f, `POST {"capture_request_payload":false,"redact_request_payload_fields":["tax_id"]}`),
+			},
+			{
+				Config: errorMonitoringConfig(baseURL, `capture_request_payload = true
+  redact_request_payload_fields = []
+  redact_headers = ["X-Api-Key"]
+
+  lifecycle {
+    ignore_changes = [capture_request_payload, redact_request_payload_fields]
+  }`),
+				ConfigPlanChecks: errorMonitoringUpdate(
+					plannedSetting("capture_request_payload", knownvalue.Bool(false)),
+					plannedSetting("redact_request_payload_fields", names("tax_id"))),
+				Check: errorMonitoringWrites(f,
+					`POST {"capture_request_payload":false,"redact_request_payload_fields":["tax_id"],"redact_headers":["X-Api-Key"]}`),
+			},
+		},
+	})
+}
+
+// TestEnvironmentErrorMonitoringDroppedRedactionPlan fails the apply when
+// Laravel Cloud does not report a redaction that it was sent.
+func TestEnvironmentErrorMonitoringDroppedRedactionPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	f.dropRedaction = "tax_id"
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      errorMonitoringConfig(baseURL, `redact_request_payload_fields = ["iban", "tax_id"]`),
+				ExpectError: regexp.MustCompile(`(?s)Redaction not applied.*"tax_id"`),
+			},
+			{Config: errorMonitoringConfig(baseURL, `redact_request_payload_fields = ["iban"]`)},
+			{
+				Config:      errorMonitoringConfig(baseURL, `redact_request_payload_fields = ["iban", "tax_id"]`),
+				ExpectError: regexp.MustCompile(`(?s)Redaction not applied.*"tax_id"`),
+			},
+		},
+	})
+}
+
+// TestEnvironmentErrorMonitoringReplacedPlan: a replacement on the same
+// environment leaves error monitoring on, whichever instance goes first.
+func TestEnvironmentErrorMonitoringReplacedPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		createBeforeDestroy bool
+		action              plancheck.ResourceActionType
+		writes              []string
+	}{
+		{"create first", true, plancheck.ResourceActionCreateBeforeDestroy, []string{"POST {}"}},
+		{"destroy first", false, plancheck.ResourceActionDestroyBeforeCreate, []string{"DELETE", "POST {}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			config := func(trigger string) string {
+				return errorMonitoringConfig(baseURL, fmt.Sprintf(`
+  lifecycle {
+    create_before_destroy = %t
+    replace_triggered_by  = [laravel_cloud_application.other.name]
+  }`, tc.createBeforeDestroy)) + fmt.Sprintf(`
+resource "laravel_cloud_application" "other" {
+  name       = %q
+  repository = "acme/other"
+  region     = "us-east-2"
+}
+`, trigger)
+			}
+			resource.Test(t, resource.TestCase{
+				TerraformVersionChecks:   []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_2_0)},
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: config("before"), Check: errorMonitoringWrites(f, "POST {}")},
+					{
+						Config: config("after"),
+						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction(errorMonitoringAddr, tc.action),
+						}},
+						Check: errorMonitoringWrites(f, tc.writes...),
+					},
+				},
+			})
+		})
+	}
+}
+
+// TestEnvironmentErrorMonitoringUnavailablePlan: an environment can stop
+// having error monitoring, as while it serves a static site. The resource then
+// stays in state and plans nothing, but it cannot be changed or imported.
+func TestEnvironmentErrorMonitoringUnavailablePlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	const settings = `redact_headers = ["X-Api-Key"]`
+	unavailable := map[string]*client.EnvironmentErrorMonitoring{}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: errorMonitoringConfig(baseURL, settings)},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for id, env := range f.envs {
+						unavailable[id], env.Attributes.ErrorMonitoring = env.Attributes.ErrorMonitoring, nil
+					}
+				},
+				Config:           errorMonitoringConfig(baseURL, settings),
+				ConfigPlanChecks: planNothing(),
+			},
+			{
+				Config:      errorMonitoringConfig(baseURL, "enabled = false"),
 				ExpectError: regexp.MustCompile(`not\s+available\s+for\s+Express`),
 			},
 			{
-				Config:       errorMonitoringConfig(baseURL, ""),
+				Config:       errorMonitoringConfig(baseURL, settings),
 				ResourceName: errorMonitoringAddr,
 				ImportState:  true,
 				ImportStateIdFunc: func(s *terraform.State) (string, error) {
@@ -260,8 +369,57 @@ func TestEnvironmentErrorMonitoringUnavailablePlan(t *testing.T) {
 				},
 				ExpectError: regexp.MustCompile(`Error monitoring not available`),
 			},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for id, settings := range unavailable {
+						f.envs[id].Attributes.ErrorMonitoring = settings
+					}
+				},
+				Config:           errorMonitoringConfig(baseURL, settings),
+				ConfigPlanChecks: planNothing(),
+			},
 		},
 	})
+}
+
+// TestEnvironmentErrorMonitoringUnavailableWarningsPlan: Read and Delete say
+// so when the environment no longer has error monitoring, and Delete only when
+// it leaves it on.
+func TestEnvironmentErrorMonitoringUnavailableWarningsPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	f.mu.Lock()
+	env := f.newEnvironment("app-1", "staging", "main")
+	env.Attributes.ErrorMonitoring = nil
+	f.mu.Unlock()
+
+	ctx := t.Context()
+	r := &EnvironmentErrorMonitoringResource{client: client.NewClient("test-token", client.WithBaseURL(baseURL))}
+	var schema fwresource.SchemaResponse
+	r.Schema(ctx, fwresource.SchemaRequest{}, &schema)
+
+	for enabled, deleteWarnings := range map[bool]int{true: 1, false: 0} {
+		state := tfsdk.State{Schema: schema.Schema, Raw: tftypes.NewValue(schema.Schema.Type().TerraformType(ctx), nil)}
+		none := types.SetValueMust(types.StringType, nil)
+		if d := state.Set(ctx, &EnvironmentErrorMonitoringResourceModel{
+			ID: types.StringValue(env.ID), EnvironmentID: types.StringValue(env.ID), Enabled: types.BoolValue(enabled),
+			CaptureRequestPayload: types.BoolValue(false), RedactRequestPayloadFields: none, RedactHeaders: none, RedactCommandInputFields: none,
+		}); d.HasError() {
+			t.Fatal(d)
+		}
+
+		read := fwresource.ReadResponse{State: state}
+		r.Read(ctx, fwresource.ReadRequest{State: state}, &read)
+		if read.Diagnostics.HasError() || read.Diagnostics.WarningsCount() != 1 || !read.State.Raw.Equal(state.Raw) {
+			t.Errorf("enabled = %t: Read left %s with %v, want the same state and one warning", enabled, read.State.Raw, read.Diagnostics)
+		}
+		deleted := fwresource.DeleteResponse{State: state}
+		r.Delete(ctx, fwresource.DeleteRequest{State: state}, &deleted)
+		if deleted.Diagnostics.HasError() || deleted.Diagnostics.WarningsCount() != deleteWarnings {
+			t.Errorf("enabled = %t: Delete reported %v, want %d warnings", enabled, deleted.Diagnostics, deleteWarnings)
+		}
+	}
 }
 
 // TestEnvironmentErrorMonitoringGonePlan destroys error monitoring that became

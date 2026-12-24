@@ -55,9 +55,9 @@ func (r *EnvironmentErrorMonitoringResource) Schema(_ context.Context, _ resourc
 	resp.Schema = schema.Schema{
 		Description: "Manages an environment's error monitoring, which captures the errors its application reports as " +
 			"issues in Laravel Cloud. It is on by default in new applications, so use this resource to turn it off or " +
-			"to change what error reports include. It is not available for every framework. Changes take effect on the " +
-			"environment's next deployment. Declare this resource once per environment. Destroying it turns error " +
-			"monitoring off, and Laravel Cloud keeps the settings.",
+			"to change what error reports include. It is not available for every framework, or for a static site. Changes " +
+			"take effect on the environment's next deployment. Declare this resource once per environment. Destroying " +
+			"it turns error monitoring off, and Laravel Cloud keeps the settings.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -187,10 +187,13 @@ func (r *EnvironmentErrorMonitoringResource) Read(ctx context.Context, req resou
 	reported := env.Attributes.ErrorMonitoring
 	if reported == nil {
 		if importing {
-			resp.Diagnostics.AddError("Error monitoring not available", errorMonitoringUnavailable(id))
+			resp.Diagnostics.AddError(errorMonitoringUnavailable, errorMonitoringUnavailableDetail(id))
 			return
 		}
-		resp.State.RemoveResource(ctx)
+		// Laravel Cloud keeps error monitoring for when it is available again,
+		// so the resource stays too.
+		resp.Diagnostics.AddWarning(errorMonitoringUnavailable, errorMonitoringUnavailableDetail(id)+
+			" Terraform keeps the settings it recorded, and cannot change them until it is available again.")
 		return
 	}
 	state.Enabled = types.BoolValue(reported.Enabled)
@@ -228,14 +231,28 @@ func (r *EnvironmentErrorMonitoringResource) Delete(ctx context.Context, req res
 	}
 
 	id := state.EnvironmentID.ValueString()
-	if err := r.client.DisableErrorMonitoring(ctx, id); err != nil {
-		// A write to an environment that is gone is answered with a 302 to
-		// the dashboard rather than a 404, so ask for it to tell. One whose
-		// framework no longer has error monitoring has nothing to turn off.
-		env, getErr := r.client.GetEnvironment(ctx, id)
-		if client.IsNotFound(getErr) || getErr == nil && env.Attributes.ErrorMonitoring == nil {
-			return
+	// With create_before_destroy, the replacement of this resource already
+	// turned error monitoring on for the same environment.
+	if r.client.TurnedErrorMonitoringOn(id) {
+		return
+	}
+	err := r.client.DisableErrorMonitoring(ctx, id)
+	if err == nil {
+		return
+	}
+	// A write to an environment that is gone is answered with a 302 to the
+	// dashboard rather than a 404, so ask for it to tell.
+	env, getErr := r.client.GetEnvironment(ctx, id)
+	switch {
+	case client.IsNotFound(getErr):
+	case getErr == nil && env.Attributes.ErrorMonitoring == nil:
+		// An error here would also keep Terraform from deleting the
+		// environment.
+		if state.Enabled.ValueBool() {
+			resp.Diagnostics.AddWarning(errorMonitoringUnavailable, errorMonitoringUnavailableDetail(id)+
+				" It could not be turned off, so it is on if it becomes available again.")
 		}
+	default:
 		resp.Diagnostics.AddError("Error turning error monitoring off", err.Error())
 	}
 }
@@ -245,12 +262,14 @@ func (r *EnvironmentErrorMonitoringResource) ImportState(ctx context.Context, re
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 }
 
-func errorMonitoringUnavailable(environmentID string) string {
+const errorMonitoringUnavailable = "Error monitoring not available"
+
+func errorMonitoringUnavailableDetail(environmentID string) string {
 	return "Laravel Cloud reports no error monitoring for environment " + environmentID +
-		". It is not available for every framework."
+		". It is not available for every framework, or for a static site."
 }
 
-// write turns error monitoring on with the configured settings, or off, and
+// write turns error monitoring on with the planned settings, or off, and
 // completes the plan with the settings the configuration leaves out.
 func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfig tfsdk.Config, private privateState, plan *EnvironmentErrorMonitoringResourceModel) diag.Diagnostics {
 	var config EnvironmentErrorMonitoringResourceModel
@@ -263,7 +282,10 @@ func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfi
 
 	var reported *client.EnvironmentErrorMonitoring
 	if plan.Enabled.ValueBool() {
-		req, d := config.toAPI(ctx)
+		// The configuration only tells which settings are left out: under
+		// ignore_changes, its values are not the planned ones.
+		sent := plan.without(&config)
+		req, d := sent.toAPI(ctx)
 		diags.Append(d...)
 		if diags.HasError() {
 			return diags
@@ -273,7 +295,8 @@ func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfi
 			diags.AddError("Error turning error monitoring on", err.Error())
 			return diags
 		}
-		diags.Append(rememberAlwaysRedacted(ctx, private, &config, reported)...)
+		diags.Append(sent.checkRedacted(ctx, reported)...)
+		diags.Append(rememberAlwaysRedacted(ctx, private, &sent, reported)...)
 	} else {
 		if err := r.client.DisableErrorMonitoring(ctx, id); err != nil {
 			diags.AddError("Error turning error monitoring off", err.Error())
@@ -285,7 +308,7 @@ func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfi
 			return diags
 		}
 		if reported = env.Attributes.ErrorMonitoring; reported == nil {
-			diags.AddError("Error monitoring not available", errorMonitoringUnavailable(id))
+			diags.AddError(errorMonitoringUnavailable, errorMonitoringUnavailableDetail(id))
 			return diags
 		}
 	}
@@ -298,6 +321,42 @@ func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfi
 		return diags
 	}
 	plan.fillLeftOut(&config, &settings)
+	return diags
+}
+
+// without returns the model without the settings that the configuration leaves
+// out.
+func (m *EnvironmentErrorMonitoringResourceModel) without(config *EnvironmentErrorMonitoringResourceModel) EnvironmentErrorMonitoringResourceModel {
+	set := *m
+	if config.CaptureRequestPayload.IsNull() {
+		set.CaptureRequestPayload = types.BoolNull()
+	}
+	configured := config.redactions()
+	for i, l := range set.redactions() {
+		if configured[i].value.IsNull() {
+			*l.value = types.SetNull(types.StringType)
+		}
+	}
+	return set
+}
+
+// checkRedacted fails when Laravel Cloud does not report an entry that the
+// model asks to redact: its values would be in error reports.
+func (m *EnvironmentErrorMonitoringResourceModel) checkRedacted(ctx context.Context, reported *client.EnvironmentErrorMonitoring) diag.Diagnostics {
+	var diags diag.Diagnostics
+	for _, l := range m.redactions() {
+		if l.value.IsNull() {
+			continue
+		}
+		var asked []string
+		diags.Append(l.value.ElementsAs(ctx, &asked, false)...)
+		for _, name := range asked {
+			if !l.contains(l.reported(reported), name) {
+				diags.AddAttributeError(path.Root(l.attribute), "Redaction not applied", fmt.Sprintf(
+					"Laravel Cloud changed the other settings but does not redact %q, so error reports can include its values.", name))
+			}
+		}
+	}
 	return diags
 }
 
@@ -441,16 +500,16 @@ func seenRedactions(ctx context.Context, private privateGetter) (map[string][]st
 // rememberAlwaysRedacted records the entries that the API answered a list with
 // and that were not sent. Sending a list replaces every added entry, so those
 // are Laravel Cloud's own.
-func rememberAlwaysRedacted(ctx context.Context, private privateState, config *EnvironmentErrorMonitoringResourceModel, reported *client.EnvironmentErrorMonitoring) diag.Diagnostics {
+func rememberAlwaysRedacted(ctx context.Context, private privateState, sent *EnvironmentErrorMonitoringResourceModel, reported *client.EnvironmentErrorMonitoring) diag.Diagnostics {
 	seen, diags := seenRedactions(ctx, private)
-	for _, l := range config.redactions() {
+	for _, l := range sent.redactions() {
 		if l.value.IsNull() {
 			continue
 		}
-		var sent []string
-		diags.Append(l.value.ElementsAs(ctx, &sent, false)...)
+		var added []string
+		diags.Append(l.value.ElementsAs(ctx, &added, false)...)
 		seen[l.attribute] = slices.DeleteFunc(slices.Clone(l.reported(reported)), func(name string) bool {
-			return l.contains(sent, name)
+			return l.contains(added, name)
 		})
 	}
 	if diags.HasError() {

@@ -35,7 +35,16 @@ func (c *Client) EnableErrorMonitoring(ctx context.Context, environmentID string
 	if err := c.do(ctx, "POST", Pathf("/environments/%s/error-monitoring", environmentID), req, &doc); err != nil {
 		return nil, err
 	}
+	c.errorMonitoringOn.Store(environmentID, true)
 	return &doc.Data, nil
+}
+
+// TurnedErrorMonitoringOn reports whether this client turned an environment's
+// error monitoring on. Terraform uses one client for a whole apply, so it tells
+// the delete of a replaced resource that its replacement came first.
+func (c *Client) TurnedErrorMonitoringOn(environmentID string) bool {
+	_, ok := c.errorMonitoringOn.Load(environmentID)
+	return ok
 }
 
 // DisableErrorMonitoring turns error monitoring off. Laravel Cloud keeps the

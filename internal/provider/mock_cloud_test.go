@@ -210,6 +210,8 @@ type fakeCloud struct {
 	// bodies, and alwaysRedactedHeaders the headers every write keeps.
 	errorMonitoringWrites []string
 	alwaysRedactedHeaders []string
+	// dropRedaction is an entry that the API leaves out of what it is sent.
+	dropRedaction string
 	// webhooks models the environments' webhooks; see
 	// mock_webhook_endpoints_test.go.
 	webhooks *fakeWebhooks

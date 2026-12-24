@@ -71,13 +71,13 @@ func (f *fakeCloud) registerErrorMonitoringRoutes(mux *http.ServeMux) {
 			settings.CaptureRequestPayload = *req.CaptureRequestPayload
 		}
 		if req.RedactRequestPayloadFields != nil {
-			settings.RedactRequestPayloadFields = withDefaultRedactions(fakeRedactedFields, *req.RedactRequestPayloadFields, false)
+			settings.RedactRequestPayloadFields = f.withDefaultRedactions(fakeRedactedFields, *req.RedactRequestPayloadFields, false)
 		}
 		if req.RedactHeaders != nil {
-			settings.RedactHeaders = withDefaultRedactions(f.alwaysRedactedHeaders, *req.RedactHeaders, true)
+			settings.RedactHeaders = f.withDefaultRedactions(f.alwaysRedactedHeaders, *req.RedactHeaders, true)
 		}
 		if req.RedactCommandInputFields != nil {
-			settings.RedactCommandInputFields = withDefaultRedactions(fakeRedactedInput, *req.RedactCommandInputFields, false)
+			settings.RedactCommandInputFields = f.withDefaultRedactions(fakeRedactedInput, *req.RedactCommandInputFields, false)
 		}
 		writeJSON(w, http.StatusOK, client.Document[client.EnvironmentErrorMonitoring]{Data: *settings})
 	})
@@ -93,10 +93,10 @@ func (f *fakeCloud) registerErrorMonitoringRoutes(mux *http.ServeMux) {
 	})
 }
 
-func withDefaultRedactions(defaults, added []string, ignoreCase bool) []string {
+func (f *fakeCloud) withDefaultRedactions(defaults, added []string, ignoreCase bool) []string {
 	var all []string
 	for _, name := range slices.Concat(defaults, added) {
-		if !slices.ContainsFunc(all, func(n string) bool { return n == name || ignoreCase && strings.EqualFold(n, name) }) {
+		if name != f.dropRedaction && !slices.ContainsFunc(all, func(n string) bool { return n == name || ignoreCase && strings.EqualFold(n, name) }) {
 			all = append(all, name)
 		}
 	}
