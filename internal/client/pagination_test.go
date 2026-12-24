@@ -228,7 +228,7 @@ func TestEveryListMethodPaginates(t *testing.T) {
 		"ListEnvironments":          func() (int, error) { v, e := c.ListEnvironments(ctx, "app-1", nil); return len(v), e },
 		"ListInstances":             func() (int, error) { v, e := c.ListInstances(ctx, "env-1"); return len(v), e },
 		"ListBackgroundProcesses":   func() (int, error) { v, e := c.ListBackgroundProcesses(ctx, "inst-1"); return len(v), e },
-		"ListCaches":                func() (int, error) { v, e := c.ListCaches(ctx); return len(v), e },
+		"ListCaches":                func() (int, error) { v, e := c.ListCaches(ctx, nil); return len(v), e },
 		"ListCommands":              func() (int, error) { v, e := c.ListCommands(ctx, "env-1"); return len(v), e },
 		"ListDeployments":           func() (int, error) { v, e := c.ListDeployments(ctx, "env-1"); return len(v), e },
 		"ListDomains":               func() (int, error) { v, e := c.ListDomains(ctx, "env-1"); return len(v), e },

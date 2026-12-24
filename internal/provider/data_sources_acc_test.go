@@ -136,7 +136,8 @@ data "laravel_cloud_edge_networks" "none" {
 // TestAccDatabaseClustersDataSource_filters creates a cluster and finds it by
 // name, type and region. Serverless Postgres is used because it provisions in
 // seconds. The status filter is left to the plan test: the cluster can still
-// be provisioning when the data source reads it.
+// be provisioning when the data source reads it. A database created in the
+// cluster is then found by name among the cluster's databases.
 func TestAccDatabaseClustersDataSource_filters(t *testing.T) {
 	name := testAccName()
 
@@ -169,6 +170,21 @@ data "laravel_cloud_database_clusters" "test" {
 data "laravel_cloud_database_clusters" "none" {
   name = "tfacc-no-such-cluster"
 }
+
+resource "laravel_cloud_database" "app" {
+  cluster_id = laravel_cloud_database_cluster.test.id
+  name       = "app_db"
+}
+
+data "laravel_cloud_databases" "app" {
+  cluster_id = laravel_cloud_database_cluster.test.id
+  name       = laravel_cloud_database.app.name
+}
+
+data "laravel_cloud_databases" "none" {
+  cluster_id = laravel_cloud_database_cluster.test.id
+  name       = "tfacc-no-such-database"
+}
 `, name),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.#", "1"),
@@ -183,6 +199,64 @@ data "laravel_cloud_database_clusters" "none" {
 					resource.TestCheckResourceAttrSet("data.laravel_cloud_database_clusters.test", "clusters.0.hostname"),
 					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.test", "clusters.0.port", "5432"),
 					resource.TestCheckResourceAttr("data.laravel_cloud_database_clusters.none", "clusters.#", "0"),
+
+					resource.TestCheckResourceAttr("data.laravel_cloud_databases.app", "databases.#", "1"),
+					resource.TestCheckResourceAttrPair("data.laravel_cloud_databases.app", "databases.0.id",
+						"laravel_cloud_database.app", "id"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_databases.app", "databases.0.name", "app_db"),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_databases.app", "databases.0.status"),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_databases.app", "databases.0.created_at"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_databases.none", "databases.#", "0"),
+				),
+			},
+		},
+	})
+}
+
+// TestAccCachesDataSource_filters creates a cache and finds it by name, type
+// and region. The status filter is left to the plan test: the cache can still
+// be provisioning when the data source reads it.
+func TestAccCachesDataSource_filters(t *testing.T) {
+	name := testAccName()
+
+	resource.ParallelTest(t, resource.TestCase{
+		PreCheck:                 func() { testAccPreCheck(t) },
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccCacheConfig(name) + `
+data "laravel_cloud_caches" "test" {
+  name   = laravel_cloud_cache.test.name
+  type   = "valkey"
+  region = "us-east-2"
+}
+
+data "laravel_cloud_caches" "other_region" {
+  name   = laravel_cloud_cache.test.name
+  region = "eu-west-1"
+}
+
+data "laravel_cloud_caches" "none" {
+  name = "tfacc-no-such-cache"
+}
+`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("data.laravel_cloud_caches.test", "caches.#", "1"),
+					resource.TestCheckResourceAttrPair("data.laravel_cloud_caches.test", "caches.0.id",
+						"laravel_cloud_cache.test", "id"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_caches.test", "caches.0.name", name),
+					resource.TestCheckResourceAttr("data.laravel_cloud_caches.test", "caches.0.type", "laravel_valkey"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_caches.test", "caches.0.size", "valkey-pro.250mb"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_caches.test", "caches.0.region", "us-east-2"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_caches.test", "caches.0.is_public", "false"),
+					resource.TestCheckResourceAttrSet("data.laravel_cloud_caches.test", "caches.0.status"),
+					resource.TestCheckNoResourceAttr("data.laravel_cloud_caches.test", "caches.0.cluster_id"),
+					resource.TestCheckResourceAttrPair("data.laravel_cloud_caches.test", "caches.0.hostname",
+						"laravel_cloud_cache.test", "connection_details.hostname"),
+					resource.TestCheckResourceAttrPair("data.laravel_cloud_caches.test", "caches.0.port",
+						"laravel_cloud_cache.test", "connection_details.port"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_caches.other_region", "caches.#", "0"),
+					resource.TestCheckResourceAttr("data.laravel_cloud_caches.none", "caches.#", "0"),
 				),
 			},
 		},
