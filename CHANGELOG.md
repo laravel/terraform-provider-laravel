@@ -9,6 +9,28 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.16.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.15.0...v1.16.0) (2026-12-24)
+
+
+### Features
+
+* configure HTTP basic authentication and the read-only build token ([#115](https://github.com/laravel/terraform-provider-laravel/issues/115)) ([22e2185](https://github.com/laravel/terraform-provider-laravel/commit/22e2185a7f634d138f99a95d8bc624e69fe074b9))
+* **domain:** change www_redirect and wildcard_enabled in place ([#111](https://github.com/laravel/terraform-provider-laravel/issues/111)) ([53aa106](https://github.com/laravel/terraform-provider-laravel/commit/53aa106867cb557bbeed99b89e6cdb91d1c6c734))
+* **domain:** expose the DNS records of the www. and wildcard subdomains ([#112](https://github.com/laravel/terraform-provider-laravel/issues/112)) ([e1c627b](https://github.com/laravel/terraform-provider-laravel/commit/e1c627b638dc87d571eba86896b1ef897d2e58eb))
+* read back filesystem_keys, edge_network_id, cluster_id and version ([#113](https://github.com/laravel/terraform-provider-laravel/issues/113)) ([07c4854](https://github.com/laravel/terraform-provider-laravel/commit/07c485464f7446ce356a99584afa08ac8770cbfc))
+* set an environment's primary domain ([#116](https://github.com/laravel/terraform-provider-laravel/issues/116)) ([b4847ba](https://github.com/laravel/terraform-provider-laravel/commit/b4847bab3d4849960987c015f1ec2ad5fbd0f53b))
+
+
+### Bug Fixes
+
+* keep inline secrets out of validation errors ([#117](https://github.com/laravel/terraform-provider-laravel/issues/117)) ([1b14251](https://github.com/laravel/terraform-provider-laravel/commit/1b142510bcdffbe195308633217303e627ea7272))
+* replace an environment for its cluster_id only when the configuration changes ([#114](https://github.com/laravel/terraform-provider-laravel/issues/114)) ([4470424](https://github.com/laravel/terraform-provider-laravel/commit/4470424a7dc07800aa3e172bcb30efc2644898c1))
+
+
+### Dependencies
+
+* build the provider with Go 1.27.5, which needs macOS 13 or later ([#109](https://github.com/laravel/terraform-provider-laravel/issues/109)) ([1b5ba48](https://github.com/laravel/terraform-provider-laravel/commit/1b5ba48ca8d5a81dc7abd8fa5b28ff75add4d3dd))
+
 ## [1.15.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.14.0...v1.15.0) (2026-12-21)
 
 
