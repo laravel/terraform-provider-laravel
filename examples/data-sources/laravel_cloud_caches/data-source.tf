@@ -14,9 +14,9 @@ variable "application_id" {
 # Attach a cache managed outside this configuration. The [0] makes the plan
 # fail when no cache matches. one() would return null instead, and a null
 # cache_id detaches the cache.
-resource "laravel_cloud_environment" "production" {
+resource "laravel_cloud_environment" "staging" {
   application_id = var.application_id
-  name           = "production"
-  branch         = "main"
+  name           = "staging"
+  branch         = "develop"
   cache_id       = [for c in data.laravel_cloud_caches.shared.caches : c.id if c.name == "shared"][0]
 }

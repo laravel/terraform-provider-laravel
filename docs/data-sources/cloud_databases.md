@@ -34,10 +34,10 @@ variable "application_id" {
 # Attach a database managed outside this configuration. The [0] makes the plan
 # fail when no database matches. one() would return null instead, and a null
 # database_id detaches the database.
-resource "laravel_cloud_environment" "production" {
+resource "laravel_cloud_environment" "staging" {
   application_id = var.application_id
-  name           = "production"
-  branch         = "main"
+  name           = "staging"
+  branch         = "develop"
   database_id    = [for d in data.laravel_cloud_databases.app.databases : d.id if d.name == "app"][0]
 }
 ```
