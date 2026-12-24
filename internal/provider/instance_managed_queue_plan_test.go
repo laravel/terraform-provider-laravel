@@ -459,3 +459,65 @@ resource "laravel_cloud_instance" "q" {
 		},
 	})
 }
+
+// TestInstanceQueueTimeoutsIgnoredPlan: at apply, the configuration still has
+// the timeouts that ignore_changes keeps out of the plan. Comparing the queue
+// with those used to fail every update of it, saying that Laravel Cloud did
+// not apply values it was never sent.
+func TestInstanceQueueTimeoutsIgnoredPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	const q = "laravel_cloud_instance.q"
+	config := func(size, extra string) string {
+		return providerCfg(baseURL) + appEnvStack + fmt.Sprintf(`
+resource "laravel_cloud_instance" "q" {
+  environment_id = laravel_cloud_environment.env.id
+  name           = "jobs"
+  type           = "managed_queue"
+  size           = %q
+  scaling_type   = "custom"
+  max_replicas   = 2
+  %s
+}
+`, size, extra)
+	}
+	const ignored = `
+  lifecycle {
+    ignore_changes = [visibility_timeout, shutdown_timeout]
+  }`
+	timeouts := func(visibility, shutdown int64) []statecheck.StateCheck {
+		return []statecheck.StateCheck{
+			statecheck.ExpectKnownValue(q, tfjsonpath.New("visibility_timeout"), knownvalue.Int64Exact(visibility)),
+			statecheck.ExpectKnownValue(q, tfjsonpath.New("shutdown_timeout"), knownvalue.Int64Exact(shutdown)),
+		}
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:            config("mq.flex.256mb", "visibility_timeout = 300\n shutdown_timeout = 60"),
+				ConfigStateChecks: timeouts(300, 60),
+			},
+			{
+				Config:            config("mq.flex.512mb", "visibility_timeout = 400\n shutdown_timeout = 70"+ignored),
+				ConfigStateChecks: timeouts(300, 60),
+			},
+			{
+				// A resize that resets them is still reported, although the
+				// configuration no longer has them: the plan kept the values.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.queueTimeoutsNotEntitled = true
+				},
+				Config:      config("mq.flex.256mb", ignored),
+				ExpectError: regexp.MustCompile(`(?s)visibility_timeout was not applied.*shutdown_timeout was not applied`),
+			},
+			{
+				Config:            config("mq.flex.256mb", ignored),
+				ConfigPlanChecks:  resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				ConfigStateChecks: timeouts(180, 90),
+			},
+		},
+	})
+}

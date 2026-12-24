@@ -420,11 +420,7 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		}
 	}
 
-	var configured InstanceResourceModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &configured)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
+	planned := plan
 	configuredProbes := plan.Probes
 	configuredDefault := plan.IsDefault
 	configuredPaused := plan.Paused
@@ -434,10 +430,10 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	// a warning, and the configured value stays in state, which Terraform
 	// requires. The next refresh records what the API kept, so the next plan
 	// offers the change again and Update fails, saying why.
-	for _, m := range queueTimeoutsNotApplied(configured, plan) {
+	for _, m := range queueTimeoutsNotApplied(planned, plan) {
 		resp.Diagnostics.AddAttributeWarning(path.Root(m.attr), m.attr+" was not applied",
 			m.detail()+" The configured value is kept in state for now, so the next plan shows the difference again.")
-		m.restore(&plan, configured)
+		m.restore(&plan, planned)
 	}
 	// The API ignores probes it cannot apply rather than rejecting them. The
 	// instance exists, so keep the configured value and let the next plan
@@ -544,33 +540,37 @@ func queueActionWhenAvailable(ctx context.Context, action func(context.Context, 
 	return inst, err
 }
 
-// queueTimeoutNotApplied is a queue timeout the configuration sets that the
+// queueTimeoutNotApplied is a queue timeout the plan has a value for that the
 // API stored differently.
 type queueTimeoutNotApplied struct {
-	attr       string
-	configured int64
-	stored     types.Int64
+	attr    string
+	planned int64
+	stored  types.Int64
 }
 
-// queueTimeoutsNotApplied reports the configured visibility_timeout and
-// shutdown_timeout that the API did not store. On current-generation (mq.*)
-// sizes, Laravel Cloud accepts custom values only from organizations with the
-// advanced managed queues entitlement, and rejects them for any other;
-// previous-generation queues take them either way. It used to drop them on
-// create without an error and keep its own, and the public API does not
-// expose the entitlement, so the provider still compares what was stored with
-// what was set, in case a value is dropped again.
-func queueTimeoutsNotApplied(configured, stored InstanceResourceModel) []queueTimeoutNotApplied {
+// queueTimeoutsNotApplied reports the planned visibility_timeout and
+// shutdown_timeout that the API did not store. One that is the API's to choose
+// is unknown in the plan, and is not reported. The configuration would not do
+// instead of the plan: under ignore_changes, it still has the values that the
+// plan leaves out.
+//
+// On current-generation (mq.*) sizes, Laravel Cloud accepts custom values only
+// from organizations with the advanced managed queues entitlement, and rejects
+// them for any other; previous-generation queues take them either way. It used
+// to drop them on create without an error and keep its own, and the public API
+// does not expose the entitlement, so the provider still compares what was
+// stored with what was set, in case a value is dropped again.
+func queueTimeoutsNotApplied(planned, stored InstanceResourceModel) []queueTimeoutNotApplied {
 	var out []queueTimeoutNotApplied
 	for _, a := range []struct {
-		attr               string
-		configured, stored types.Int64
+		attr            string
+		planned, stored types.Int64
 	}{
-		{"visibility_timeout", configured.VisibilityTimeout, stored.VisibilityTimeout},
-		{"shutdown_timeout", configured.ShutdownTimeout, stored.ShutdownTimeout},
+		{"visibility_timeout", planned.VisibilityTimeout, stored.VisibilityTimeout},
+		{"shutdown_timeout", planned.ShutdownTimeout, stored.ShutdownTimeout},
 	} {
-		if isSet(a.configured) && !a.configured.Equal(a.stored) {
-			out = append(out, queueTimeoutNotApplied{attr: a.attr, configured: a.configured.ValueInt64(), stored: a.stored})
+		if isSet(a.planned) && !a.planned.Equal(a.stored) {
+			out = append(out, queueTimeoutNotApplied{attr: a.attr, planned: a.planned.ValueInt64(), stored: a.stored})
 		}
 	}
 	return out
@@ -583,17 +583,17 @@ func (m queueTimeoutNotApplied) detail() string {
 	}
 	return fmt.Sprintf("Laravel Cloud kept %s at %s instead of %d. On current-generation (mq.*) sizes it accepts "+
 		"a custom %s only from organizations with the advanced managed queues entitlement, and otherwise manages "+
-		"the value itself. Remove %s from the configuration to keep the value Laravel Cloud stored.",
-		m.attr, stored, m.configured, m.attr, m.attr)
+		"the value itself. If the configuration sets %s, remove it to keep the value Laravel Cloud stored.",
+		m.attr, stored, m.planned, m.attr, m.attr)
 }
 
-// restore puts the configured value back on state.
-func (m queueTimeoutNotApplied) restore(state *InstanceResourceModel, configured InstanceResourceModel) {
+// restore puts the planned value back on state.
+func (m queueTimeoutNotApplied) restore(state *InstanceResourceModel, planned InstanceResourceModel) {
 	switch m.attr {
 	case "visibility_timeout":
-		state.VisibilityTimeout = configured.VisibilityTimeout
+		state.VisibilityTimeout = planned.VisibilityTimeout
 	case "shutdown_timeout":
-		state.ShutdownTimeout = configured.ShutdownTimeout
+		state.ShutdownTimeout = planned.ShutdownTimeout
 	}
 }
 
@@ -672,14 +672,9 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 		return
 	}
 	// Prior state is kept, so the next refresh records what the API stored.
-	// Only configured timeouts count: an unset one is the API's to choose.
-	var config, stored InstanceResourceModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
+	var stored InstanceResourceModel
 	mapInstanceToState(inst, &stored)
-	if notApplied := queueTimeoutsNotApplied(config, stored); len(notApplied) > 0 {
+	if notApplied := queueTimeoutsNotApplied(plan, stored); len(notApplied) > 0 {
 		for _, m := range notApplied {
 			resp.Diagnostics.AddAttributeError(path.Root(m.attr), m.attr+" was not applied", m.detail())
 		}
