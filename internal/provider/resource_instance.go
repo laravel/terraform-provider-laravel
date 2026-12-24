@@ -576,15 +576,28 @@ func queueTimeoutsNotApplied(planned, stored InstanceResourceModel) []queueTimeo
 	return out
 }
 
-func (m queueTimeoutNotApplied) detail() string {
-	stored := "no value"
-	if isSet(m.stored) {
-		stored = strconv.FormatInt(m.stored.ValueInt64(), 10)
+func (m queueTimeoutNotApplied) storedText() string {
+	if !isSet(m.stored) {
+		return "no value"
 	}
+	return strconv.FormatInt(m.stored.ValueInt64(), 10)
+}
+
+func (m queueTimeoutNotApplied) detail() string {
 	return fmt.Sprintf("Laravel Cloud kept %s at %s instead of %d. On current-generation (mq.*) sizes it accepts "+
 		"a custom %s only from organizations with the advanced managed queues entitlement, and otherwise manages "+
 		"the value itself. If the configuration sets %s, remove it to keep the value Laravel Cloud stored.",
-		m.attr, stored, m.planned, m.attr, m.attr)
+		m.attr, m.storedText(), m.planned, m.attr, m.attr)
+}
+
+// resizedDetail explains a timeout that changed together with the size. The
+// API can reset one then, whether or not it accepts custom values, so the next
+// apply settles it.
+func (m queueTimeoutNotApplied) resizedDetail() string {
+	return fmt.Sprintf("Laravel Cloud changed the size, and set %s to %s instead of %d. It can reset a queue's "+
+		"timeouts when the size changes. Run 'terraform apply' again: it sets %s if the configuration asks for "+
+		"another value, and keeps the new value under ignore_changes.",
+		m.attr, m.storedText(), m.planned, m.attr)
 }
 
 // restore puts the planned value back on state.
@@ -676,6 +689,10 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 	mapInstanceToState(inst, &stored)
 	if notApplied := queueTimeoutsNotApplied(plan, stored); len(notApplied) > 0 {
 		for _, m := range notApplied {
+			if !plan.Size.Equal(state.Size) {
+				resp.Diagnostics.AddAttributeError(path.Root(m.attr), m.attr+" changed with the size", m.resizedDetail())
+				continue
+			}
 			resp.Diagnostics.AddAttributeError(path.Root(m.attr), m.attr+" was not applied", m.detail())
 		}
 		return

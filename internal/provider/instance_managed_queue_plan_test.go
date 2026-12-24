@@ -511,7 +511,7 @@ resource "laravel_cloud_instance" "q" {
 					f.queueTimeoutsNotEntitled = true
 				},
 				Config:      config("mq.flex.256mb", ignored),
-				ExpectError: regexp.MustCompile(`(?s)visibility_timeout was not applied.*shutdown_timeout was not applied`),
+				ExpectError: regexp.MustCompile(`(?s)visibility_timeout changed with the size.*shutdown_timeout changed with the size`),
 			},
 			{
 				Config:            config("mq.flex.256mb", ignored),
@@ -520,4 +520,54 @@ resource "laravel_cloud_instance" "q" {
 			},
 		},
 	})
+}
+
+// TestInstanceQueueTimeoutsResizedPlan: a queue that changes between flex and
+// pro gets the shutdown timeout of its new size, for any organization. The
+// error must say that, rather than that the value needs an entitlement, and the
+// next apply must settle it, whether the change is ignored or not.
+func TestInstanceQueueTimeoutsResizedPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+		want        int64
+	}{
+		{"configured", "", 90},
+		{"ignored", "lifecycle {\n ignore_changes = [shutdown_timeout]\n }", 3600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, baseURL := newFakeCloud(t)
+			config := func(size string) string {
+				return providerCfg(baseURL) + appEnvStack + fmt.Sprintf(`
+resource "laravel_cloud_instance" "q" {
+  environment_id   = laravel_cloud_environment.env.id
+  name             = "jobs"
+  type             = "managed_queue"
+  size             = %q
+  scaling_type     = "custom"
+  min_replicas     = 1
+  max_replicas     = 2
+  shutdown_timeout = 90
+  %s
+}
+`, size, tc.extra)
+			}
+
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: config("mq.flex.256mb")},
+					{
+						Config:      config("mq.pro.256mb"),
+						ExpectError: regexp.MustCompile(`(?s)shutdown_timeout changed with the size.*to 3600\s+instead\s+of\s+90`),
+					},
+					{
+						Config: config("mq.pro.256mb"),
+						ConfigStateChecks: []statecheck.StateCheck{
+							statecheck.ExpectKnownValue("laravel_cloud_instance.q", tfjsonpath.New("shutdown_timeout"), knownvalue.Int64Exact(tc.want)),
+						},
+					},
+				},
+			})
+		})
+	}
 }
