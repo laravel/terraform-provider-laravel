@@ -128,6 +128,7 @@ token instead of guessing which organization to manage.
 | `laravel_cloud_secret` | Organization secret, encrypted before it is sent |
 | `laravel_cloud_environment_secret` | Attach a secret to an environment |
 | `laravel_cloud_environment_resend` | Resend email sending for an environment |
+| `laravel_cloud_webhook_endpoint` | Webhook that receives an environment's deployment events |
 | `laravel_cloud_deployment` | Deployment trigger |
 | `laravel_cloud_command` | Run a command in an environment |
 | `laravel_cloud_websocket_server` | WebSocket server |

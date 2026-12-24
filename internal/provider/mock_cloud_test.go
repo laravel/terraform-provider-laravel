@@ -206,6 +206,9 @@ type fakeCloud struct {
 	// internalNetworkingWrites counts the internal networking writes by
 	// method.
 	internalNetworkingWrites map[string]int
+	// webhooks models the environments' webhooks; see
+	// mock_webhook_endpoints_test.go.
+	webhooks *fakeWebhooks
 
 	// loseRepositories is how many of the next created applications Laravel
 	// Cloud leaves with no repository, as it does when another application on
@@ -347,6 +350,7 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 	f.registerInternalNetworkingRoutes(mux)
 	f.registerPrimaryDomainRoutes(mux)
 	f.registerOrganizationDomainRoutes(mux)
+	f.registerWebhookEndpointRoutes(mux)
 
 	// Pacing would only slow the fake down; TestRateLimitedReadsPlan covers
 	// what the provider does when Laravel Cloud's limits are reached.
