@@ -169,7 +169,8 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 		{
 			typeName: "storage_bucket", idPrefix: "bucket",
 			collectionPattern: "/buckets", itemPattern: "/buckets/{id}",
-			patch: true, del: true,
+			list: true, patch: true, del: true,
+			listFilters: []string{"type", "status", "visibility"},
 			// Every bucket is created with an access key, which is listed under
 			// it like any other key, and a bucket cannot be deleted while it has
 			// keys. key_name and key_permission are request-only fields.
@@ -208,6 +209,7 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 			},
 			seed: func(body map[string]any, _ string) map[string]any {
 				a := cloneMap(body)
+				a["type"] = "cloudflare_r2"
 				a["status"] = "available"
 				if _, ok := a["location_hint"]; !ok {
 					a["location_hint"] = "automatic"
