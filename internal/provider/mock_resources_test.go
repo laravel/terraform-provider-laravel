@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -328,9 +329,11 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 				return a
 			},
 			patchFn: func(attrs, patch map[string]any) {
+				size := attrs["size"]
 				for k, v := range patch {
 					attrs[k] = v
 				}
+				resetQueueShutdownTimeout(attrs, size)
 				syncInstanceScaling(attrs)
 				syncAppInstanceSettings(attrs)
 				// Only app instances take health checks; anything else has
@@ -1007,6 +1010,22 @@ func dropQueueTimeoutsIfNotEntitled(f *fakeCloud, id string) {
 		return
 	}
 	attrs["visibility_timeout"], attrs["shutdown_timeout"] = 180, 90
+}
+
+// resetQueueShutdownTimeout moves a managed queue's shutdown timeout to the
+// default of its new size when it was at the default of the old one, as the API
+// does when a queue changes between flex and pro.
+func resetQueueShutdownTimeout(attrs map[string]any, oldSize any) {
+	byDefault := func(size any) string {
+		if strings.Contains(fmt.Sprint(size), "pro") {
+			return "3600"
+		}
+		return "90"
+	}
+	was, is := byDefault(oldSize), byDefault(attrs["size"])
+	if attrs["type"] == "managed_queue" && was != is && fmt.Sprint(attrs["shutdown_timeout"]) == was {
+		attrs["shutdown_timeout"] = json.Number(is)
+	}
 }
 
 func validateManagedQueueCreate(body map[string]any) string {
