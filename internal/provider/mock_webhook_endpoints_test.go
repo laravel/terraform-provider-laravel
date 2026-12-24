@@ -35,6 +35,7 @@ type fakeWebhooks struct {
 //   - only the create response has the secret, and only a GET with
 //     include=subscribables reports the environment;
 //   - PATCH changes the fields it is sent;
+//   - whitespace around the URL is removed;
 //   - an environment takes at most five webhooks;
 //   - PATCH and DELETE of a missing webhook answer with a 302 to the
 //     dashboard, while GET answers 404. A webhook goes with its environment.
@@ -48,6 +49,9 @@ func (f *fakeCloud) registerWebhookEndpointRoutes(mux *http.ServeMux) {
 		Enabled *bool     `json:"enabled"`
 	}
 	refuse := func(w http.ResponseWriter, b body) bool {
+		if b.URL != nil {
+			*b.URL = strings.TrimSpace(*b.URL)
+		}
 		allowed := []string{"deployment.live", "deployment.succeeded", "deployment.failed", "deployment.post_deploy_failed"}
 		switch {
 		case b.URL != nil && !strings.HasPrefix(*b.URL, "https://"):

@@ -222,6 +222,14 @@ func TestWebhookEndpointValidationPlan(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
 		{`url    = "http://example.com/hooks"
   events = ["deployment.live"]`, `must start with https://`},
+		{`url    = " https://example.com/hooks"
+  events = ["deployment.live"]`, `must start with https://`},
+		{`url    = "https://example.com/hooks "
+  events = ["deployment.live"]`, `cannot end with whitespace`},
+		{`url    = "https://example.com/hooks\n"
+  events = ["deployment.live"]`, `cannot end with whitespace`},
+		{`url    = "https://example.com/hooks\u200b"
+  events = ["deployment.live"]`, `cannot end with whitespace`},
 		{`url    = "https://example.com/hooks"
   events = []`, `set must contain at least 1 elements`},
 		{`url    = "https://example.com/hooks"

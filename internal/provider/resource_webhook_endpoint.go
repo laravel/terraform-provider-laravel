@@ -25,8 +25,14 @@ var (
 	_ resource.ResourceWithImportState = &WebhookEndpointResource{}
 )
 
-// webhookURLRe matches the scheme the API requires.
-var webhookURLRe = regexp.MustCompile(`^(?i:https)://`)
+var (
+	// webhookURLRe matches the scheme the API requires.
+	webhookURLRe = regexp.MustCompile(`^(?i:https)://`)
+	// webhookURLEndRe matches a URL that does not end with whitespace or an
+	// invisible character. The API removes those, and the URL it then reports
+	// is not the planned one.
+	webhookURLEndRe = regexp.MustCompile(`[^\s\p{Z}\p{C}]$`)
+)
 
 type WebhookEndpointResource struct {
 	client *client.Client
@@ -76,6 +82,8 @@ func (r *WebhookEndpointResource) Schema(_ context.Context, _ resource.SchemaReq
 					"and it cannot contain a username or password.",
 				Validators: []validator.String{
 					stringvalidator.RegexMatches(webhookURLRe, "must start with https://"),
+					stringvalidator.RegexMatches(webhookURLEndRe, "cannot end with whitespace, which Laravel Cloud removes; "+
+						"use trimspace() on a value read from a file"),
 					stringvalidator.UTF8LengthAtMost(2048),
 				},
 			},
