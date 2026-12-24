@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -303,6 +304,181 @@ func seedDatabaseCluster(t *testing.T, baseURL string, req client.CreateDatabase
 		t.Fatalf("creating database cluster %s: %v", req.Name, err)
 	}
 	return cluster
+}
+
+// TestDatabasesDataSourcePlan covers a cluster's databases read under its own
+// ID only, the name filter, which the provider applies because the API has
+// none, a filter that matches nothing, every attribute read back, and the list
+// oldest first, which is not the order the API returns, nor name or ID order.
+func TestDatabasesDataSourcePlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	shop := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+		Name: "shop", Type: "laravel_mysql", Version: "8.4", Region: "us-east-2",
+	})
+	blog := seedDatabaseCluster(t, baseURL, client.CreateDatabaseClusterRequest{
+		Name: "blog", Type: "laravel_mysql", Version: "8.4", Region: "us-east-2",
+	})
+	f.mu.Lock()
+	// Replace the databases the clusters came with, to know every ID and date.
+	for _, id := range slices.Concat(f.children["database:"+shop.ID], f.children["database:"+blog.ID]) {
+		delete(f.objects["database"], id)
+	}
+	f.children["database:"+shop.ID] = []string{"db-schema-101", "db-schema-102", "db-schema-103"}
+	f.children["database:"+blog.ID] = []string{"db-schema-104"}
+	f.objects["database"]["db-schema-101"] = map[string]any{
+		"name": "orders", "status": "available", "created_at": "2026-01-03T09:00:00.000000Z",
+	}
+	f.objects["database"]["db-schema-102"] = map[string]any{
+		"name": "orders_archive", "status": "creating", "created_at": "2026-01-01T09:00:00.000000Z",
+	}
+	f.objects["database"]["db-schema-103"] = map[string]any{
+		"name": "main", "status": "available", "created_at": "2026-01-02T09:00:00.000000Z",
+	}
+	f.objects["database"]["db-schema-104"] = map[string]any{
+		"name": "orders", "status": "available", "created_at": "2026-01-01T09:00:00.000000Z",
+	}
+	f.mu.Unlock()
+
+	const ds = "data.laravel_cloud_databases"
+	runDataSourcePlan(t, baseURL, fmt.Sprintf(`
+data "laravel_cloud_databases" "all" {
+  cluster_id = %[1]q
+}
+
+data "laravel_cloud_databases" "orders" {
+  cluster_id = %[1]q
+  name       = "Orders"
+}
+
+data "laravel_cloud_databases" "blog" {
+  cluster_id = %[2]q
+}
+
+data "laravel_cloud_databases" "none" {
+  cluster_id = %[1]q
+  name       = "billing"
+}
+`, shop.ID, blog.ID),
+		[]statecheck.StateCheck{
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("id"), knownvalue.StringExact(shop.ID)),
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("databases"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("orders_archive")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("main")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("orders")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".orders", tfjsonpath.New("databases"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectExact(map[string]knownvalue.Check{
+					"id":         knownvalue.StringExact("db-schema-102"),
+					"name":       knownvalue.StringExact("orders_archive"),
+					"status":     knownvalue.StringExact("creating"),
+					"created_at": knownvalue.StringExact("2026-01-01T09:00:00.000000Z"),
+				}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("db-schema-101")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".blog", tfjsonpath.New("databases"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"id": knownvalue.StringExact("db-schema-104")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".none", tfjsonpath.New("databases"), knownvalue.ListSizeExact(0)),
+		})
+}
+
+// TestCachesDataSourcePlan covers the type, region and status filters, which
+// the API applies, and the name filter, which the provider applies because the
+// API has none. It also covers a filter that matches nothing, a cache without
+// a hostname, every attribute read back, and the list oldest first, which is
+// not the order the API returns, nor name or ID order.
+func TestCachesDataSourcePlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	shop := seedCache(t, baseURL, client.CreateCacheRequest{
+		Name: "shop-cache", Type: "laravel_valkey", Region: "us-east-2", Size: "valkey-pro.250mb", IsPublic: true,
+	})
+	sessions := seedCache(t, baseURL, client.CreateCacheRequest{
+		Name: "shop-sessions", Type: "laravel_valkey", Region: "eu-west-1", Size: "valkey-pro.250mb",
+	})
+	dedicated := "dedicated-1"
+	blog := seedCache(t, baseURL, client.CreateCacheRequest{
+		Name: "blog-cache", Type: "aws_elasticache_redis", Region: "us-east-2", Size: "elasticache.cache.t4g.micro",
+		ClusterID: &dedicated,
+	})
+	f.mu.Lock()
+	f.objects["cache"][shop.ID]["status"] = "available"
+	f.objects["cache"][sessions.ID]["status"] = "available"
+	f.objects["cache"][blog.ID]["created_at"] = "2026-01-01T09:00:00.000000Z"
+	f.objects["cache"][sessions.ID]["created_at"] = "2026-01-02T09:00:00.000000Z"
+	f.objects["cache"][shop.ID]["created_at"] = "2026-01-03T09:00:00.000000Z"
+	f.mu.Unlock()
+
+	const ds = "data.laravel_cloud_caches"
+	runDataSourcePlan(t, baseURL, `
+data "laravel_cloud_caches" "all" {}
+
+data "laravel_cloud_caches" "creating" {
+  status = "creating"
+}
+
+data "laravel_cloud_caches" "shops" {
+  name = "Shop"
+}
+
+data "laravel_cloud_caches" "shop" {
+  name   = "shop"
+  region = "us-east-2"
+  status = "available"
+}
+
+data "laravel_cloud_caches" "elasticache" {
+  type = "elasticache"
+}
+
+data "laravel_cloud_caches" "none" {
+  name = "billing"
+}
+`,
+		[]statecheck.StateCheck{
+			statecheck.ExpectKnownValue(ds+".all", tfjsonpath.New("caches"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-cache")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-sessions")}),
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("shop-cache")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".creating", tfjsonpath.New("caches"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{"name": knownvalue.StringExact("blog-cache")}),
+			})),
+			statecheck.ExpectKnownValue(ds+".shops", tfjsonpath.New("caches"), knownvalue.ListSizeExact(2)),
+			// ObjectExact also proves that no credentials are read.
+			statecheck.ExpectKnownValue(ds+".shop", tfjsonpath.New("caches"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectExact(map[string]knownvalue.Check{
+					"id":         knownvalue.StringExact(shop.ID),
+					"name":       knownvalue.StringExact("shop-cache"),
+					"type":       knownvalue.StringExact("laravel_valkey"),
+					"size":       knownvalue.StringExact("valkey-pro.250mb"),
+					"status":     knownvalue.StringExact("available"),
+					"region":     knownvalue.StringExact("us-east-2"),
+					"cluster_id": knownvalue.Null(),
+					"is_public":  knownvalue.Bool(true),
+					"hostname":   knownvalue.StringExact("cache.test.local"),
+					"port":       knownvalue.Int64Exact(6379),
+					"created_at": knownvalue.StringExact("2026-01-03T09:00:00.000000Z"),
+				}),
+			})),
+			statecheck.ExpectKnownValue(ds+".elasticache", tfjsonpath.New("caches"), knownvalue.ListExact([]knownvalue.Check{
+				knownvalue.ObjectPartial(map[string]knownvalue.Check{
+					"id":         knownvalue.StringExact(blog.ID),
+					"cluster_id": knownvalue.StringExact("dedicated-1"),
+					"hostname":   knownvalue.Null(),
+				}),
+			})),
+			statecheck.ExpectKnownValue(ds+".none", tfjsonpath.New("caches"), knownvalue.ListSizeExact(0)),
+		})
+}
+
+func seedCache(t *testing.T, baseURL string, req client.CreateCacheRequest) *client.CacheData {
+	t.Helper()
+	c := client.NewClient("test-token", client.WithBaseURL(baseURL))
+	cache, err := c.CreateCache(t.Context(), req)
+	if err != nil {
+		t.Fatalf("creating cache %s: %v", req.Name, err)
+	}
+	return cache
 }
 
 // TestEdgeNetworksDataSourcePlan covers the filters and the list oldest first,

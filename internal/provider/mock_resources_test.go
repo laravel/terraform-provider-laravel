@@ -29,7 +29,8 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 		{
 			typeName: "cache", idPrefix: "cache",
 			collectionPattern: "/caches", itemPattern: "/caches/{id}",
-			patch: true, del: true,
+			list: true, patch: true, del: true,
+			listFilters: []string{"type", "region", "status"},
 			validateCreate: func(body map[string]any) string {
 				cacheType, _ := body["type"].(string)
 				size, _ := body["size"].(string)

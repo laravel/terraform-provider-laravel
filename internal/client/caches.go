@@ -4,8 +4,11 @@ import (
 	"context"
 )
 
-func (c *Client) ListCaches(ctx context.Context) ([]CacheData, error) {
-	return listAll[CacheData](ctx, c, Pathf("/caches"))
+// ListCaches returns the organization's caches. filters maps "type", "region"
+// and "status" to a value each must contain; the API matches them as
+// substrings, not exactly.
+func (c *Client) ListCaches(ctx context.Context, filters map[string]string) ([]CacheData, error) {
+	return listAll[CacheData](ctx, c, Pathf("/caches").withQuery(filterQuery(filters)))
 }
 
 func (c *Client) GetCache(ctx context.Context, id string) (*CacheData, error) {
