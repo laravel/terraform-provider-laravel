@@ -1,0 +1,3 @@
+# A webhook is imported by its ID. Its secret is not imported: Laravel Cloud
+# returns it only when the webhook is created or its secret is rotated.
+terraform import laravel_cloud_webhook_endpoint.example webhook-...

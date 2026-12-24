@@ -70,6 +70,8 @@ func TestRateClass(t *testing.T) {
 		{"POST", "/buckets/b-1/keys", false, false},
 		{"POST", "/organization-domains/orgdom-1/dns-records", true, false},
 		{"PUT", "/organization-domains/orgdom-1/dns-records/dnsrec-1", false, false},
+		{"POST", "/environments/env-1/webhook-endpoints", true, false},
+		{"PATCH", "/webhook-endpoints/webhook-1", false, false},
 	}
 	for _, tc := range cases {
 		create, command := rateClass(tc.method, tc.path)
