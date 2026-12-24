@@ -9,11 +9,16 @@ data "laravel_cloud_databases" "app" {
   name       = "app"
 }
 
+variable "application_id" {
+  type        = string
+  description = "ID of the application the environment belongs to."
+}
+
 # Attach a database managed outside this configuration. The [0] makes the plan
 # fail when no database matches. one() would return null instead, and a null
 # database_id detaches the database.
 resource "laravel_cloud_environment" "production" {
-  application_id = laravel_cloud_application.example.id
+  application_id = var.application_id
   name           = "production"
   branch         = "main"
   database_id    = [for d in data.laravel_cloud_databases.app.databases : d.id if d.name == "app"][0]
