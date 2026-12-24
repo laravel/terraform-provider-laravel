@@ -9,6 +9,21 @@ conventional-commit titles of merged pull requests; do not edit them by hand.
 Earlier entries were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [1.17.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.16.0...v1.17.0) (2026-12-24)
+
+
+### Features
+
+* add data sources for databases and caches ([#120](https://github.com/laravel/terraform-provider-laravel/issues/120)) ([8592248](https://github.com/laravel/terraform-provider-laravel/commit/8592248c3b2e70a07426de790138940dfc386a8b))
+* add data sources for storage buckets and their keys ([#121](https://github.com/laravel/terraform-provider-laravel/issues/121)) ([76b7c60](https://github.com/laravel/terraform-provider-laravel/commit/76b7c6069882ee650f55d016706f738f2197d3bf))
+* manage an environment's error monitoring ([#122](https://github.com/laravel/terraform-provider-laravel/issues/122)) ([c2927fc](https://github.com/laravel/terraform-provider-laravel/commit/c2927fc71ef1d8482a0a464dfe8ac19116d1687c))
+* manage an environment's webhooks ([#118](https://github.com/laravel/terraform-provider-laravel/issues/118)) ([6b8cbca](https://github.com/laravel/terraform-provider-laravel/commit/6b8cbca178100d1c59510547dd557e0369f354cf))
+
+
+### Bug Fixes
+
+* do not report ignored queue timeouts as not applied ([#123](https://github.com/laravel/terraform-provider-laravel/issues/123)) ([b1639be](https://github.com/laravel/terraform-provider-laravel/commit/b1639be78c0715428da05aca502cdfa8c7e36c1f))
+
 ## [1.16.0](https://github.com/laravel/terraform-provider-laravel/compare/v1.15.0...v1.16.0) (2026-12-24)
 
 
