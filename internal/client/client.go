@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 )
@@ -46,9 +45,7 @@ type Client struct {
 	maxPerMinute, maxCreatePerMinute    int
 	limitAll, limitCreate, limitCommand *limiter
 	primaryDomains                      primaryDomainsSet
-	// errorMonitoringOn holds the IDs of the environments whose error
-	// monitoring this client turned on; see TurnedErrorMonitoringOn.
-	errorMonitoringOn sync.Map
+	errorMonitoringOn                   errorMonitoringTurnedOn
 }
 
 // NewClient creates a new Laravel Cloud API client.

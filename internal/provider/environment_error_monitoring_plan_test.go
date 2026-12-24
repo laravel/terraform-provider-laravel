@@ -267,7 +267,9 @@ func TestEnvironmentErrorMonitoringIgnoreChangesPlan(t *testing.T) {
 }
 
 // TestEnvironmentErrorMonitoringDroppedRedactionPlan fails the apply when
-// Laravel Cloud does not report a redaction that it was sent.
+// Laravel Cloud does not report a redaction that it was sent. Error monitoring
+// is on by then, so the resource must be recorded, with the settings that the
+// environment has: removing it after a failed create turns it off.
 func TestEnvironmentErrorMonitoringDroppedRedactionPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	f.dropRedaction = "tax_id"
@@ -279,10 +281,19 @@ func TestEnvironmentErrorMonitoringDroppedRedactionPlan(t *testing.T) {
 				Config:      errorMonitoringConfig(baseURL, `redact_request_payload_fields = ["iban", "tax_id"]`),
 				ExpectError: regexp.MustCompile(`(?s)Redaction not applied.*"tax_id"`),
 			},
+			{
+				PreConfig: func() { _ = errorMonitoringWrites(f)(nil) },
+				Config:    providerCfg(baseURL) + appEnvStack,
+				Check:     errorMonitoringWrites(f, "DELETE"),
+			},
 			{Config: errorMonitoringConfig(baseURL, `redact_request_payload_fields = ["iban"]`)},
 			{
-				Config:      errorMonitoringConfig(baseURL, `redact_request_payload_fields = ["iban", "tax_id"]`),
+				Config:      errorMonitoringConfig(baseURL, `redact_request_payload_fields = ["bic", "tax_id"]`),
 				ExpectError: regexp.MustCompile(`(?s)Redaction not applied.*"tax_id"`),
+			},
+			{
+				Config:           errorMonitoringConfig(baseURL, `redact_request_payload_fields = ["bic"]`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 			},
 		},
 	})

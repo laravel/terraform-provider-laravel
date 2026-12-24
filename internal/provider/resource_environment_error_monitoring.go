@@ -158,11 +158,7 @@ func (r *EnvironmentErrorMonitoringResource) Create(ctx context.Context, req res
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(r.write(ctx, req.Config, resp.Private, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(r.write(ctx, req.Config, resp.Private, &plan, &resp.State)...)
 }
 
 func (r *EnvironmentErrorMonitoringResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -216,11 +212,7 @@ func (r *EnvironmentErrorMonitoringResource) Update(ctx context.Context, req res
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(r.write(ctx, req.Config, resp.Private, &plan)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(r.write(ctx, req.Config, resp.Private, &plan, &resp.State)...)
 }
 
 func (r *EnvironmentErrorMonitoringResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -231,12 +223,7 @@ func (r *EnvironmentErrorMonitoringResource) Delete(ctx context.Context, req res
 	}
 
 	id := state.EnvironmentID.ValueString()
-	// With create_before_destroy, the replacement of this resource already
-	// turned error monitoring on for the same environment.
-	if r.client.TurnedErrorMonitoringOn(id) {
-		return
-	}
-	err := r.client.DisableErrorMonitoring(ctx, id)
+	err := r.client.DisableDeletedErrorMonitoring(ctx, id)
 	if err == nil {
 		return
 	}
@@ -270,8 +257,8 @@ func errorMonitoringUnavailableDetail(environmentID string) string {
 }
 
 // write turns error monitoring on with the planned settings, or off, and
-// completes the plan with the settings the configuration leaves out.
-func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfig tfsdk.Config, private privateState, plan *EnvironmentErrorMonitoringResourceModel) diag.Diagnostics {
+// records the plan, completed with the settings the configuration leaves out.
+func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfig tfsdk.Config, private privateState, plan *EnvironmentErrorMonitoringResourceModel, state *tfsdk.State) diag.Diagnostics {
 	var config EnvironmentErrorMonitoringResourceModel
 	diags := rawConfig.Get(ctx, &config)
 	if diags.HasError() {
@@ -281,6 +268,7 @@ func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfi
 	plan.ID = plan.EnvironmentID
 
 	var reported *client.EnvironmentErrorMonitoring
+	var dropped diag.Diagnostics
 	if plan.Enabled.ValueBool() {
 		// The configuration only tells which settings are left out: under
 		// ignore_changes, its values are not the planned ones.
@@ -295,7 +283,7 @@ func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfi
 			diags.AddError("Error turning error monitoring on", err.Error())
 			return diags
 		}
-		diags.Append(sent.checkRedacted(ctx, reported)...)
+		dropped = sent.checkRedacted(ctx, reported)
 		diags.Append(rememberAlwaysRedacted(ctx, private, &sent, reported)...)
 	} else {
 		if err := r.client.DisableErrorMonitoring(ctx, id); err != nil {
@@ -320,7 +308,16 @@ func (r *EnvironmentErrorMonitoringResource) write(ctx context.Context, rawConfi
 	if diags.HasError() {
 		return diags
 	}
+	if dropped.HasError() {
+		// Error monitoring is on, so record what it has. Otherwise a create
+		// that fails here would leave it on without a resource to turn it off.
+		settings.ID, settings.EnvironmentID, settings.Enabled = plan.ID, plan.EnvironmentID, plan.Enabled
+		diags.Append(state.Set(ctx, &settings)...)
+		diags.Append(dropped...)
+		return diags
+	}
 	plan.fillLeftOut(&config, &settings)
+	diags.Append(state.Set(ctx, plan)...)
 	return diags
 }
 

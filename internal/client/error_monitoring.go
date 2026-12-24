@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"sync"
 )
 
 // Error monitoring captures the errors an environment's application reports.
@@ -28,27 +29,46 @@ type ErrorMonitoringRequest struct {
 	RedactCommandInputFields   *[]string `json:"redact_command_input_fields,omitempty"`
 }
 
+// errorMonitoringTurnedOn remembers the environments whose error monitoring a
+// client turned on. Terraform uses one client for a whole apply, so it tells
+// DisableDeletedErrorMonitoring that a replacement came first. The lock is held
+// during the requests, so that the two cannot overlap.
+type errorMonitoringTurnedOn struct {
+	mu           sync.Mutex
+	environments map[string]bool
+}
+
 // EnableErrorMonitoring turns error monitoring on. The API also accepts it for
 // an environment that already has it, and then only changes the settings.
 func (c *Client) EnableErrorMonitoring(ctx context.Context, environmentID string, req ErrorMonitoringRequest) (*EnvironmentErrorMonitoring, error) {
 	var doc Document[EnvironmentErrorMonitoring]
+	c.errorMonitoringOn.mu.Lock()
+	defer c.errorMonitoringOn.mu.Unlock()
 	if err := c.do(ctx, "POST", Pathf("/environments/%s/error-monitoring", environmentID), req, &doc); err != nil {
 		return nil, err
 	}
-	c.errorMonitoringOn.Store(environmentID, true)
+	if c.errorMonitoringOn.environments == nil {
+		c.errorMonitoringOn.environments = map[string]bool{}
+	}
+	c.errorMonitoringOn.environments[environmentID] = true
 	return &doc.Data, nil
-}
-
-// TurnedErrorMonitoringOn reports whether this client turned an environment's
-// error monitoring on. Terraform uses one client for a whole apply, so it tells
-// the delete of a replaced resource that its replacement came first.
-func (c *Client) TurnedErrorMonitoringOn(environmentID string) bool {
-	_, ok := c.errorMonitoringOn.Load(environmentID)
-	return ok
 }
 
 // DisableErrorMonitoring turns error monitoring off. Laravel Cloud keeps the
 // settings for when it is turned on again.
 func (c *Client) DisableErrorMonitoring(ctx context.Context, environmentID string) error {
 	return c.do(ctx, "DELETE", Pathf("/environments/%s/error-monitoring", environmentID), nil, nil)
+}
+
+// DisableDeletedErrorMonitoring turns error monitoring off for a resource that
+// is deleted. It does nothing when this client turned it on: another resource
+// for the same environment, such as a replacement with create_before_destroy,
+// needs it to stay on.
+func (c *Client) DisableDeletedErrorMonitoring(ctx context.Context, environmentID string) error {
+	c.errorMonitoringOn.mu.Lock()
+	defer c.errorMonitoringOn.mu.Unlock()
+	if c.errorMonitoringOn.environments[environmentID] {
+		return nil
+	}
+	return c.DisableErrorMonitoring(ctx, environmentID)
 }
