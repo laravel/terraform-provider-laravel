@@ -233,6 +233,7 @@ func (p *LaravelCloudProvider) Resources(_ context.Context) []func() resource.Re
 		NewEdgeNetworkRuleResource,
 		NewEnvironmentInternalNetworkingResource,
 		NewEnvironmentPrimaryDomainResource,
+		NewEnvironmentErrorMonitoringResource,
 		NewDNSRecordResource,
 		NewWebhookEndpointResource,
 	}

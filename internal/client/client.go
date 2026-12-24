@@ -45,6 +45,7 @@ type Client struct {
 	maxPerMinute, maxCreatePerMinute    int
 	limitAll, limitCreate, limitCommand *limiter
 	primaryDomains                      primaryDomainsSet
+	errorMonitoringOn                   errorMonitoringTurnedOn
 }
 
 // NewClient creates a new Laravel Cloud API client.

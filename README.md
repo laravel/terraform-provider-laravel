@@ -125,6 +125,7 @@ token instead of guessing which organization to manage.
 | `laravel_cloud_environment_variables` | Environment variables for an environment |
 | `laravel_cloud_environment_internal_networking` | Internal networking for an environment on a dedicated cluster |
 | `laravel_cloud_environment_primary_domain` | Primary domain of an environment |
+| `laravel_cloud_environment_error_monitoring` | Error monitoring for an environment, and what its error reports redact |
 | `laravel_cloud_secret` | Organization secret, encrypted before it is sent |
 | `laravel_cloud_environment_secret` | Attach a secret to an environment |
 | `laravel_cloud_environment_resend` | Resend email sending for an environment |

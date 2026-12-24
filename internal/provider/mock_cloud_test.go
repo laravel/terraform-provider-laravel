@@ -206,6 +206,12 @@ type fakeCloud struct {
 	// internalNetworkingWrites counts the internal networking writes by
 	// method.
 	internalNetworkingWrites map[string]int
+	// errorMonitoringWrites lists the error monitoring writes, with their
+	// bodies, and alwaysRedactedHeaders the headers every write keeps.
+	errorMonitoringWrites []string
+	alwaysRedactedHeaders []string
+	// dropRedaction is an entry that the API leaves out of what it is sent.
+	dropRedaction string
 	// webhooks models the environments' webhooks; see
 	// mock_webhook_endpoints_test.go.
 	webhooks *fakeWebhooks
@@ -348,6 +354,7 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 	f.registerEnvironmentExtraRoutes(mux)
 	f.registerEdgeNetworkRuleRoutes(mux)
 	f.registerInternalNetworkingRoutes(mux)
+	f.registerErrorMonitoringRoutes(mux)
 	f.registerPrimaryDomainRoutes(mux)
 	f.registerOrganizationDomainRoutes(mux)
 	f.registerWebhookEndpointRoutes(mux)
@@ -858,6 +865,7 @@ func (f *fakeCloud) newEnvironment(appID, name, branch string) *client.Environme
 			Framework:         ptr("laravel"),
 			Language:          ptr("php"),
 			PostDeployCommand: client.ReportedString{Reported: f.postDeploy},
+			ErrorMonitoring:   f.newErrorMonitoring(),
 		},
 		// The real API reports the owning application under
 		// relationships.application when include=application is requested.

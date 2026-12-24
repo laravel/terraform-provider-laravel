@@ -207,6 +207,9 @@ type EnvironmentAttributes struct {
 	// InternalNetworking says whether other environments on the same
 	// dedicated cluster can reach this one over the private network.
 	InternalNetworking *EnvironmentInternalNetworking `json:"internal_networking,omitempty"`
+	// ErrorMonitoring is absent when error monitoring is not available for the
+	// environment's framework.
+	ErrorMonitoring *EnvironmentErrorMonitoring `json:"error_monitoring,omitempty"`
 	// DisplayName is the name, or a preview environment's pull request title.
 	DisplayName *string `json:"display_name"`
 	Framework   *string `json:"framework"`
