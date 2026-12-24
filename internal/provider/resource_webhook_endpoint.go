@@ -89,6 +89,7 @@ func (r *WebhookEndpointResource) Schema(_ context.Context, _ resource.SchemaReq
 					"timed out.",
 				Validators: []validator.Set{
 					setvalidator.SizeAtLeast(1),
+					setvalidator.NoNullValues(),
 					setvalidator.ValueStringsAre(stringvalidator.OneOf(
 						"deployment.live", "deployment.succeeded", "deployment.failed", "deployment.post_deploy_failed",
 					)),

@@ -226,6 +226,8 @@ func TestWebhookEndpointValidationPlan(t *testing.T) {
   events = []`, `set must contain at least 1 elements`},
 		{`url    = "https://example.com/hooks"
   events = ["ping"]`, `value must be one of`},
+		{`url    = "https://example.com/hooks"
+  events = ["deployment.live", null]`, `This attribute contains a null value`},
 	} {
 		steps = append(steps, resource.TestStep{
 			Config:      webhookConfig(baseURL, "env", tc.body),
