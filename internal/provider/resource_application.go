@@ -248,7 +248,8 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"package or public/index.php for a PHP application (max 255 chars). Leave unset to let Laravel Cloud detect " +
 					"it. Creating the application fails without it when Laravel Cloud cannot, as for a Go module with several " +
 					"main packages or none, or a PHP application without a framework it recognizes; the error lists the " +
-					"entrypoints it found. It has no effect with serving_mode = \"static\". " +
+					"entrypoints it found. Leave it unset for a static site: it has no effect with serving_mode = \"static\", and " +
+					"Laravel Cloud refuses it for a framework that only builds static sites, such as Jigsaw or Hugo. " +
 					"Used only when the application is created: change what an application that is not PHP builds and runs " +
 					"afterwards with build_command and start_command on laravel_cloud_environment; a PHP application keeps its " +
 					"entrypoint. Changing it here only records the new value. " +
@@ -257,7 +258,7 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					stringvalidator.LengthBetween(1, 255),
 					// Laravel Cloud trims the value, reads an empty one as none,
 					// and accepts no entrypoint with whitespace in it.
-					stringvalidator.RegexMatches(regexp.MustCompile(`^\S+$`), "must name an entrypoint, with no whitespace"),
+					stringvalidator.RegexMatches(regexp.MustCompile(`^[^\s\p{Z}\p{C}]+$`), "must name an entrypoint, with no whitespace"),
 				},
 				PlanModifiers: []planmodifier.String{
 					warnIfNotReported(),
@@ -513,7 +514,15 @@ func (r *ApplicationResource) Update(ctx context.Context, req resource.UpdateReq
 		updateReq.SourceControlProviderType = plan.SourceControlProviderType.ValueStringPointer()
 	}
 
-	app, err := r.client.UpdateApplication(ctx, state.ID.ValueString(), updateReq)
+	// A value that is only recorded, such as a new entrypoint, leaves nothing to
+	// send, and an API token that cannot update the application can record it.
+	var app *client.ApplicationData
+	var err error
+	if updateReq == (client.UpdateApplicationRequest{}) {
+		app, err = r.client.GetApplication(ctx, state.ID.ValueString())
+	} else {
+		app, err = r.client.UpdateApplication(ctx, state.ID.ValueString(), updateReq)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Error updating application", err.Error())
 		return

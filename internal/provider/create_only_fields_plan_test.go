@@ -630,7 +630,8 @@ resource "laravel_cloud_application" "app" {
 // TestApplicationEntrypointPlan creates an application that needs an
 // entrypoint. Without one, or with one Laravel Cloud does not accept, the apply
 // reports the API's refusal and creates nothing. Afterwards a new entrypoint,
-// or none, is only recorded: the application is never replaced.
+// or none, is only recorded: the application is never replaced, and no update
+// is sent, which an API token may not be allowed to do.
 func TestApplicationEntrypointPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	addr := "laravel_cloud_application.app"
@@ -645,6 +646,9 @@ func TestApplicationEntrypointPlan(t *testing.T) {
 		defer f.mu.Unlock()
 		if len(f.appCreates) != 1 || ptrValue(f.appCreates[0].Entrypoint) != "./cmd/api" {
 			return fmt.Errorf("want one create with entrypoint ./cmd/api, got %+v", f.appCreates)
+		}
+		if len(f.appUpdates) != 0 {
+			return fmt.Errorf("recording an entrypoint sent updates: %+v", f.appUpdates)
 		}
 		return nil
 	}
@@ -729,14 +733,17 @@ func TestApplicationEntrypointReplacementPlan(t *testing.T) {
 }
 
 // TestApplicationEntrypointInvalidPlan refuses an empty entrypoint, one with
-// whitespace, which Laravel Cloud would trim or refuse, and one that is too
-// long.
+// whitespace of any kind, which Laravel Cloud would trim or refuse, and one that
+// is too long. The values are written as in HCL.
 func TestApplicationEntrypointInvalidPlan(t *testing.T) {
 	_, baseURL := newFakeCloud(t)
 	var steps []resource.TestStep
-	for _, entrypoint := range []string{"", "   ", " ./cmd/api", "./cmd/my api", "./" + strings.Repeat("a", 254)} {
+	for _, entrypoint := range []string{
+		"", "   ", " ./cmd/api", "./cmd/my api", `./cmd/api\u000b`, `./cmd/my\u00a0api`, `./cmd/api\u200b`,
+		"./" + strings.Repeat("a", 254),
+	} {
 		steps = append(steps, resource.TestStep{
-			Config:      goServicesConfig(baseURL, fmt.Sprintf("  entrypoint = %q", entrypoint)),
+			Config:      goServicesConfig(baseURL, `  entrypoint = "`+entrypoint+`"`),
 			PlanOnly:    true,
 			ExpectError: regexp.MustCompile(`(?s)Invalid Attribute Value.*entrypoint`),
 		})
