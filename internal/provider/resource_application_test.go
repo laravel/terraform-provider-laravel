@@ -21,6 +21,19 @@ func TestAccApplicationResource_basic(t *testing.T) {
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
+			// The API checks the entrypoint and creates nothing when it
+			// refuses one.
+			{
+				Config: fmt.Sprintf(`
+resource "laravel_cloud_application" "test" {
+  name       = %[1]q
+  repository = %[2]q
+  region     = "us-east-2"
+  entrypoint = "index.html"
+}
+`, rName, testAccRepository()),
+				ExpectError: regexp.MustCompile(`(?s)status 422.*entrypoint.*is\s+invalid`),
+			},
 			// Create and Read
 			{
 				Config: testAccApplicationConfig(rName),
