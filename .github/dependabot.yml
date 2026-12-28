@@ -15,6 +15,11 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    # CodeQL fails unless all of its actions have the same version.
+    groups:
+      codeql:
+        patterns:
+          - github/codeql-action*
     commit-message:
       prefix: ci
 
