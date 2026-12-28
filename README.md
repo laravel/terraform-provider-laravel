@@ -112,6 +112,7 @@ token instead of guessing which organization to manage.
 | `laravel_cloud_domain` | Custom domain for an environment |
 | `laravel_cloud_edge_network_rule` | Custom firewall, rate limit or cache rule on a dedicated edge network |
 | `laravel_cloud_dns_record` | DNS record on a domain whose DNS Laravel Cloud hosts |
+| `laravel_cloud_organization_subdomain` | Subdomain of a domain whose DNS Laravel Cloud hosts, served by an environment or redirected |
 | `laravel_cloud_database_cluster` | Database cluster (MySQL, Postgres, Neon) |
 | `laravel_cloud_database` | Database schema within a cluster |
 | `laravel_cloud_database_user` | User in a database cluster, with access to some of its databases |

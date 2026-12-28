@@ -192,6 +192,34 @@ func testRecordName(fqdn, domain string) string {
 	return rel
 }
 
+// testOrganizationDomain returns the domain the tests add DNS records and
+// subdomains to, the only one swept, since the organization's other domains may
+// serve live sites. It returns nil when there is none to sweep: without the
+// variable, or without access to the domains (a 404 for an organization that
+// can't manage them through the API, a 403 for a token without the permission),
+// the tests could not have added anything either.
+func testOrganizationDomain(ctx context.Context, c *client.Client) (*client.OrganizationDomainData, error) {
+	name := strings.ToLower(os.Getenv("LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN"))
+	if name == "" {
+		log.Printf("[INFO] not sweeping organization domains: LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN is not set")
+		return nil, nil
+	}
+	domains, err := c.ListOrganizationDomains(ctx, map[string]string{"name": name})
+	if client.IsNotFound(err) || client.IsForbidden(err) {
+		log.Printf("[WARN] not sweeping organization domains: they can't be listed: %v", err)
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range domains {
+		if d.Attributes.Name == name {
+			return &d, nil
+		}
+	}
+	return nil, nil
+}
+
 func init() {
 	ctx := context.Background()
 
@@ -360,44 +388,47 @@ func init() {
 				func(s client.SecretData) error { return c.DeleteSecret(ctx, s.ID) })
 		},
 	})
-	// DNS records are swept only from the test domain, the one domain the
-	// tests add records to, since the organization's other domains may
-	// serve live sites. A record is swept when its name relative to that
-	// domain starts with the prefix; the domain's own records never are,
-	// even on a domain whose name starts with the prefix. Without access to
-	// the domains (a 404 for an organization that can't manage them through
-	// the API, a 403 for a token without the permission) the tests could
-	// not have added records either.
+	// DNS records and subdomains are swept only from the test domain, the one
+	// domain the tests add them to. One is swept when its name relative to that
+	// domain starts with the prefix; the domain's own records never are, even
+	// on a domain whose name starts with the prefix.
 	resource.AddTestSweepers("laravel_cloud_dns_record", &resource.Sweeper{
 		Name: "laravel_cloud_dns_record",
 		F: func(string) error {
-			domain := strings.ToLower(os.Getenv("LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN"))
-			if domain == "" {
-				log.Printf("[INFO] not sweeping DNS records: LARAVEL_CLOUD_TEST_ORGANIZATION_DOMAIN is not set")
-				return nil
-			}
 			c := testAccClient()
-			domains, err := c.ListOrganizationDomains(ctx, map[string]string{"name": domain})
-			if client.IsNotFound(err) || client.IsForbidden(err) {
-				log.Printf("[WARN] not sweeping DNS records: the organization's domains can't be listed: %v", err)
-				return nil
+			d, err := testOrganizationDomain(ctx, c)
+			if d == nil || err != nil {
+				return err
 			}
+			records, err := c.ListDNSRecords(ctx, d.ID)
 			if err != nil {
 				return err
 			}
-			for _, d := range domains {
-				if d.Attributes.Name != domain {
-					continue
-				}
-				records, err := c.ListDNSRecords(ctx, d.ID)
-				if err != nil {
-					return err
-				}
-				return sweepEach(records,
-					func(r client.DNSRecordData) string { return testRecordName(r.Attributes.Name, domain) },
-					func(r client.DNSRecordData) error { return c.DeleteDNSRecord(ctx, d.ID, r.ID) })
+			return sweepEach(records,
+				func(r client.DNSRecordData) string { return testRecordName(r.Attributes.Name, d.Attributes.Name) },
+				func(r client.DNSRecordData) error { return c.DeleteDNSRecord(ctx, d.ID, r.ID) })
+		},
+	})
+	// A subdomain can't be deleted while it is its environment's primary
+	// domain, so the environments go first, with their application.
+	resource.AddTestSweepers("laravel_cloud_organization_subdomain", &resource.Sweeper{
+		Name:         "laravel_cloud_organization_subdomain",
+		Dependencies: []string{"laravel_cloud_application"},
+		F: func(string) error {
+			c := testAccClient()
+			d, err := testOrganizationDomain(ctx, c)
+			if d == nil || err != nil {
+				return err
 			}
-			return nil
+			subdomains, err := c.ListOrganizationSubdomains(ctx, d.ID)
+			if err != nil {
+				return err
+			}
+			return sweepEach(subdomains,
+				func(s client.OrganizationSubdomainData) string {
+					return testRecordName(s.Attributes.Name, d.Attributes.Name)
+				},
+				func(s client.OrganizationSubdomainData) error { return c.DeleteOrganizationSubdomain(ctx, d.ID, s.ID) })
 		},
 	})
 	// Edge network rules sit in the rulesets of every dedicated edge

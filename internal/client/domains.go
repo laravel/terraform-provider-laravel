@@ -8,6 +8,23 @@ func (c *Client) ListDomains(ctx context.Context, environmentID string) ([]Domai
 	return listAll[DomainData](ctx, c, Pathf("/environments/%s/domains", environmentID))
 }
 
+// FindDomain returns the environment's domain with that exact name, or nil when
+// it has none. The list leaves out some attributes, such as wildcard_enabled.
+func (c *Client) FindDomain(ctx context.Context, environmentID, name string) (*DomainData, error) {
+	path := Pathf("/environments/%s/domains", environmentID).withQuery(filterQuery(map[string]string{"name": name}))
+	domains, err := listAll[DomainData](ctx, c, path)
+	if err != nil {
+		return nil, err
+	}
+	// The filter matches a substring.
+	for i := range domains {
+		if domains[i].Attributes.Name == name {
+			return &domains[i], nil
+		}
+	}
+	return nil, nil
+}
+
 // GetDomain fetches a single domain. include=environment is required to get
 // the relationships block; see GetInstance.
 func (c *Client) GetDomain(ctx context.Context, id string) (*DomainData, error) {

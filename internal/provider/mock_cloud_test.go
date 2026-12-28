@@ -203,6 +203,10 @@ type fakeCloud struct {
 	// orgDomains models the organization domains and their DNS records; see
 	// mock_organization_domains_test.go.
 	orgDomains *fakeOrgDomains
+
+	// subdomains models the subdomains added to them; see
+	// mock_organization_subdomains_test.go.
+	subdomains *fakeSubdomains
 	// internalNetworkingWrites counts the internal networking writes by
 	// method.
 	internalNetworkingWrites map[string]int
@@ -357,6 +361,7 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 	f.registerErrorMonitoringRoutes(mux)
 	f.registerPrimaryDomainRoutes(mux)
 	f.registerOrganizationDomainRoutes(mux)
+	f.registerOrganizationSubdomainRoutes(mux)
 	f.registerWebhookEndpointRoutes(mux)
 
 	// Pacing would only slow the fake down; TestRateLimitedReadsPlan covers
@@ -980,7 +985,7 @@ func (f *fakeCloud) getEnvironment(w http.ResponseWriter, r *http.Request) {
 
 	id := r.PathValue("id")
 	env, ok := f.envs[id]
-	if !ok {
+	if !ok || f.subdomains.hideTargets {
 		writeError(w, http.StatusNotFound, fmt.Errorf("environment not found"))
 		return
 	}

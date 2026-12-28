@@ -233,7 +233,7 @@ func (f *fakeCloud) genGet(s crudSpec) http.HandlerFunc {
 
 		id := r.PathValue("id")
 		attrs, ok := f.objects[s.typeName][id]
-		if !ok {
+		if !ok || (s.typeName == "domain" && f.subdomains.hideTargets) {
 			writeError(w, http.StatusNotFound, fmt.Errorf("%s not found", s.typeName))
 			return
 		}

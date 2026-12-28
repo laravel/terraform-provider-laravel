@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
@@ -16,11 +17,11 @@ import (
 var domainVerifyInterval = time.Minute
 
 // verificationTimeout is how many minutes to wait for a domain to verify.
-func verificationTimeout(m DomainResourceModel) int64 {
-	if m.VerificationTimeout.IsNull() || m.VerificationTimeout.IsUnknown() {
+func verificationTimeout(configured types.Int64) int64 {
+	if configured.IsNull() || configured.IsUnknown() {
 		return 30
 	}
-	return m.VerificationTimeout.ValueInt64()
+	return configured.ValueInt64()
 }
 
 var (
@@ -28,18 +29,13 @@ var (
 	errRedirectNotActive = errors.New("domain is verified but its redirect is not active yet")
 )
 
-// waitForDomainVerification asks Cloud to check the domain's DNS records until
-// it is verified, verification has failed, or the plan's timeout has passed,
-// and returns the domain as it last was. A root_to_www redirect has to be
-// active too, which can take a moment longer. Not getting there is a warning:
-// the domain exists, and an error would taint it, so the next apply would
-// replace it and its DNS records with it.
-func waitForDomainVerification(ctx context.Context, c *client.Client, id string, plan DomainResourceModel, diags *diag.Diagnostics) *client.DomainData {
-	timeoutMinutes := verificationTimeout(plan)
-	rootToWWW := plan.WWWRedirect.ValueString() == "root_to_www"
-	var domain *client.DomainData
+// pollDomainVerification asks Cloud to check the domain's DNS records until it
+// is verified, verification has failed, or the timeout has passed, and returns
+// the domain as it last was. With rootToWWW, its root_to_www redirect has to be
+// active too, which can take a moment longer.
+func pollDomainVerification(ctx context.Context, c *client.Client, id string, timeoutMinutes int64, rootToWWW bool) (domain *client.DomainData, err error) {
 	// One check a minute, the first right away.
-	err := client.RetryOnConflict(ctx, int(timeoutMinutes)+1, domainVerifyInterval, func() error {
+	err = client.RetryOnConflict(ctx, int(timeoutMinutes)+1, domainVerifyInterval, func() error {
 		d, err := c.VerifyDomain(ctx, id)
 		if err != nil {
 			return err
@@ -58,6 +54,24 @@ func waitForDomainVerification(ctx context.Context, c *client.Client, id string,
 	}, func(err error) bool {
 		return errors.Is(err, errDomainNotVerified) || errors.Is(err, errRedirectNotActive)
 	})
+	return domain, err
+}
+
+// verificationProblem says why the wait for a domain ended without it verified.
+func verificationProblem(id string, timeoutMinutes int64, err error) string {
+	if errors.Is(err, errDomainNotVerified) {
+		return fmt.Sprintf("Domain %s was not verified within %d minutes", id, timeoutMinutes)
+	}
+	return fmt.Sprintf("Waiting for domain %s to verify stopped: %s", id, err)
+}
+
+// waitForDomainVerification waits for the domain as the plan asks, and returns
+// it as it last was. Not getting there is a warning: the domain exists, and an
+// error would taint it, so the next apply would replace it and its DNS records
+// with it.
+func waitForDomainVerification(ctx context.Context, c *client.Client, id string, plan DomainResourceModel, diags *diag.Diagnostics) *client.DomainData {
+	timeoutMinutes := verificationTimeout(plan.VerificationTimeout)
+	domain, err := pollDomainVerification(ctx, c, id, timeoutMinutes, plan.WWWRedirect.ValueString() == "root_to_www")
 	if err == nil {
 		return domain
 	}
@@ -66,10 +80,6 @@ func waitForDomainVerification(ctx context.Context, c *client.Client, id string,
 			"root_to_www redirect within %d minutes. The next plan shows whether it is active.", id, timeoutMinutes))
 		return domain
 	}
-	detail := fmt.Sprintf("Domain %s was not verified within %d minutes", id, timeoutMinutes)
-	if !errors.Is(err, errDomainNotVerified) {
-		detail = fmt.Sprintf("Waiting for domain %s to verify stopped: %s", id, err)
-	}
 	records := "dns_records"
 	if domain != nil && domain.Attributes.WWW != nil {
 		records += " and www_dns_records"
@@ -77,7 +87,7 @@ func waitForDomainVerification(ctx context.Context, c *client.Client, id string,
 	if domain != nil && domain.Attributes.Wildcard != nil {
 		records += " and wildcard_dns_records"
 	}
-	diags.AddWarning("Domain not verified", detail+". Create the records in "+records+" at your DNS provider; Laravel Cloud "+
+	diags.AddWarning("Domain not verified", verificationProblem(id, timeoutMinutes, err)+". Create the records in "+records+" at your DNS provider; Laravel Cloud "+
 		"keeps checking them. The statuses in state are the last ones Laravel Cloud reported.")
 	return domain
 }
