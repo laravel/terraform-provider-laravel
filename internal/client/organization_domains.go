@@ -65,6 +65,94 @@ func (c *Client) DeleteDNSRecord(ctx context.Context, domainID, id string) error
 	return c.do(ctx, "DELETE", dnsRecordsPath(domainID, id), nil, nil)
 }
 
+// subdomainPath is the path of a domain's subdomain. It asks for the
+// environment or the domain the subdomain points at, which the API leaves out
+// otherwise.
+func subdomainPath(domainID, id string) Path {
+	return Pathf("/organization-domains/%s/subdomains/%s?include=environment,redirectDomain", domainID, id)
+}
+
+// ListOrganizationSubdomains returns the subdomains added to a domain, sorted
+// by name. It leaves out a subdomain with nameservers of its own, which is a
+// domain of its own.
+func (c *Client) ListOrganizationSubdomains(ctx context.Context, domainID string) ([]OrganizationSubdomainData, error) {
+	return listAll[OrganizationSubdomainData](ctx, c, Pathf("/organization-domains/%s/subdomains", domainID))
+}
+
+func (c *Client) GetOrganizationSubdomain(ctx context.Context, domainID, id string) (*OrganizationSubdomainData, error) {
+	var doc Document[OrganizationSubdomainData]
+	if err := c.do(ctx, "GET", subdomainPath(domainID, id), nil, &doc); err != nil {
+		return nil, err
+	}
+	return &doc.Data, nil
+}
+
+func (c *Client) CreateOrganizationSubdomain(ctx context.Context, domainID string, req CreateOrganizationSubdomainRequest) (*OrganizationSubdomainData, error) {
+	var doc Document[OrganizationSubdomainData]
+	path := Pathf("/organization-domains/%s/subdomains?include=environment,redirectDomain", domainID)
+	c.subdomainWrites.Lock()
+	defer c.subdomainWrites.Unlock()
+	if err := c.do(ctx, "POST", path, req, &doc); err != nil {
+		return nil, err
+	}
+	return &doc.Data, nil
+}
+
+// UpdateOrganizationSubdomain changes where a subdomain points. A wildcard
+// left out is turned off.
+func (c *Client) UpdateOrganizationSubdomain(ctx context.Context, domainID, id string, req SubdomainConnection) (*OrganizationSubdomainData, error) {
+	var doc Document[OrganizationSubdomainData]
+	c.subdomainWrites.Lock()
+	defer c.subdomainWrites.Unlock()
+	if err := c.do(ctx, "PUT", subdomainPath(domainID, id), req, &doc); err != nil {
+		return nil, err
+	}
+	return &doc.Data, nil
+}
+
+func (c *Client) DeleteOrganizationSubdomain(ctx context.Context, domainID, id string) error {
+	c.subdomainWrites.Lock()
+	defer c.subdomainWrites.Unlock()
+	return c.do(ctx, "DELETE", Pathf("/organization-domains/%s/subdomains/%s", domainID, id), nil, nil)
+}
+
+type OrganizationSubdomainData struct {
+	ID         string                          `json:"id"`
+	Type       string                          `json:"type"`
+	Attributes OrganizationSubdomainAttributes `json:"attributes"`
+	// Relationships says where the subdomain points. Neither is set for a
+	// subdomain that is not connected, or whose environment or domain the
+	// token cannot view.
+	Relationships OrganizationSubdomainRelationships `json:"relationships"`
+}
+
+type OrganizationSubdomainAttributes struct {
+	// Name is fully qualified, such as docs.example.com.
+	Name string `json:"name"`
+}
+
+type OrganizationSubdomainRelationships struct {
+	Environment    Relationship `json:"environment"`
+	RedirectDomain Relationship `json:"redirectDomain"`
+}
+
+// CreateOrganizationSubdomainRequest adds a subdomain. Subdomain is its label,
+// such as docs for docs.example.com.
+type CreateOrganizationSubdomainRequest struct {
+	Subdomain string `json:"subdomain"`
+	SubdomainConnection
+}
+
+// SubdomainConnection says where a subdomain points. With mode "environment",
+// EnvironmentID serves it, and every name under it too with Wildcard. With mode
+// "redirect", it redirects to RedirectDomainID.
+type SubdomainConnection struct {
+	Mode             string  `json:"mode"`
+	EnvironmentID    *string `json:"environment_id,omitempty"`
+	Wildcard         *bool   `json:"wildcard,omitempty"`
+	RedirectDomainID *string `json:"redirect_domain_id,omitempty"`
+}
+
 type OrganizationDomainData struct {
 	ID         string                       `json:"id"`
 	Type       string                       `json:"type"`

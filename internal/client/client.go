@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -46,6 +47,9 @@ type Client struct {
 	limitAll, limitCreate, limitCommand *limiter
 	primaryDomains                      primaryDomainsSet
 	errorMonitoringOn                   errorMonitoringTurnedOn
+	// subdomainWrites is held during every write to a subdomain. One can
+	// redirect to another, so each write waits for the one before to finish.
+	subdomainWrites sync.Mutex
 }
 
 // NewClient creates a new Laravel Cloud API client.

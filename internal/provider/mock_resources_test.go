@@ -353,6 +353,10 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 			seed:          seedDomain,
 			validatePatch: validateDomainPatch,
 			patchFn:       patchDomain,
+			beforeDelete: func(f *fakeCloud, id string) string {
+				f.deleteRedirectsTo(id)
+				return ""
+			},
 		},
 		{
 			typeName: "deployment", idPrefix: "deploy", parentWildcard: "eid",

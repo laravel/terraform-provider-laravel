@@ -240,6 +240,10 @@ func TestEveryListMethodPaginates(t *testing.T) {
 		"ListStorageBucketKeys":     func() (int, error) { v, e := c.ListStorageBucketKeys(ctx, "fls-1"); return len(v), e },
 		"ListWebsocketServers":      func() (int, error) { v, e := c.ListWebsocketServers(ctx); return len(v), e },
 		"ListWebsocketApplications": func() (int, error) { v, e := c.ListWebsocketApplications(ctx, "ws-1"); return len(v), e },
+		"ListOrganizationSubdomains": func() (int, error) {
+			v, e := c.ListOrganizationSubdomains(ctx, "orgdom-1")
+			return len(v), e
+		},
 	}
 
 	for name, call := range cases {

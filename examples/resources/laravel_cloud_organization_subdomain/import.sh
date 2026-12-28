@@ -1,0 +1,3 @@
+# Subdomains are imported as "organization_domain_id:subdomain_id". Both IDs
+# start with orgdom-.
+terraform import laravel_cloud_organization_subdomain.docs orgdom-...:orgdom-...
