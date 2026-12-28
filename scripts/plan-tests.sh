@@ -10,8 +10,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../internal/provider"
 
 processes=${PLAN_TEST_PROCESSES:-4}
-if [[ ! $processes =~ ^[1-9][0-9]*$ ]]; then
-    echo "PLAN_TEST_PROCESSES must be a whole number above 0, not \"$processes\"." >&2
+if [[ ! $processes =~ ^[1-9][0-9]?$ ]]; then
+    echo "PLAN_TEST_PROCESSES must be a whole number from 1 to 99, not \"$processes\"." >&2
     exit 1
 fi
 
@@ -22,12 +22,13 @@ unset LARAVEL_CLOUD_API_TOKEN
 work=$(mktemp -d)
 pids=()
 
-# Also stops the tests when the script is interrupted: processes started in
-# the background ignore Ctrl-C.
+# When the script is interrupted, this also stops the tests, each with the
+# Terraform process it is running.
 cleanup() {
-    if [[ ${#pids[@]} -gt 0 ]]; then
-        kill "${pids[@]}" 2>/dev/null || true
-    fi
+    local pid
+    for pid in $(jobs -pr); do
+        kill -- "-$pid" 2>/dev/null || true
+    done
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -38,11 +39,15 @@ go test -c -o "$work/provider.test" .
 "$work/provider.test" -test.list 'Plan$' | grep '^Test' > "$work/tests"
 echo "==> Running $(grep -c . "$work/tests") plan-check tests in $processes processes..."
 
+# set -m gives each of them a process group of its own, for cleanup to stop.
+set -m
 for ((i = 0; i < processes; i++)); do
     names=$(awk -v n="$processes" -v i="$i" 'NR % n == i' "$work/tests" | paste -s -d '|' -)
-    TF_ACC=1 "$work/provider.test" -test.run "^($names)\$" -test.timeout 10m > "$work/$i.log" 2>&1 &
+    TF_ACC=1 "$work/provider.test" -test.run "^($names)\$" -test.timeout 10m \
+        < /dev/null > "$work/$i.log" 2>&1 &
     pids+=($!)
 done
+set +m
 
 # Each log is printed whole, so failures from different processes don't mix.
 failed=0
@@ -51,6 +56,5 @@ for ((i = 0; i < processes; i++)); do
     echo "==> Process $((i + 1)) of $processes"
     cat "$work/$i.log"
 done
-pids=()
 
 exit "$failed"
