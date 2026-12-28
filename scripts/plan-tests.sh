@@ -15,6 +15,10 @@ if [[ ! $processes =~ ^[1-9][0-9]*$ ]]; then
     exit 1
 fi
 
+# The plan-check tests need no token. With one set, the setup for the
+# acceptance tests could create a real application (see testAccHoldRepository).
+unset LARAVEL_CLOUD_API_TOKEN
+
 work=$(mktemp -d)
 pids=()
 
