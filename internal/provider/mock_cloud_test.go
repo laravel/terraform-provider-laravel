@@ -412,6 +412,25 @@ func fakeCreateProvider(req client.CreateApplicationRequest) string {
 	return "github"
 }
 
+// fakeGoServicesRepository is a Go module with two main packages, so the fake,
+// like the real API, cannot choose an entrypoint for it.
+const fakeGoServicesRepository = "acme/go-services"
+
+// fakeEntrypointError is the API's 422 for an entrypoint that is missing or
+// that it does not accept.
+func fakeEntrypointError(req client.CreateApplicationRequest) error {
+	if req.Repository != fakeGoServicesRepository {
+		return nil
+	}
+	if req.Entrypoint == nil {
+		return fmt.Errorf("Select an entrypoint: ./cmd/api or ./cmd/worker.")
+	}
+	if !strings.HasPrefix(*req.Entrypoint, "./") {
+		return fmt.Errorf("The entrypoint %q is invalid.", *req.Entrypoint)
+	}
+	return nil
+}
+
 func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 	var req client.CreateApplicationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -424,6 +443,10 @@ func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refuseSourceControlProvider(w, req.SourceControlProviderType) {
+		return
+	}
+	if err := fakeEntrypointError(req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
 
@@ -453,7 +476,7 @@ func (f *fakeCloud) createApplication(w http.ResponseWriter, r *http.Request) {
 			SourceControlProviderType: &provider,
 		},
 	}
-	// starter_kit is create-only and not reported back.
+	// starter_kit and entrypoint are create-only and not reported back.
 	f.appCreates = append(f.appCreates, req)
 	f.apps[id] = app
 

@@ -139,3 +139,49 @@ func TestWarnIfNotReported(t *testing.T) {
 		})
 	}
 }
+
+// entrypointChangeWarning must warn about a new entrypoint on an existing
+// application, which changes nothing in Laravel Cloud, and stay silent
+// otherwise.
+func TestEntrypointChangeWarning(t *testing.T) {
+	sch := schema.Schema{
+		Attributes: map[string]schema.Attribute{"entrypoint": schema.StringAttribute{Optional: true}},
+	}
+	objType := tftypes.Object{AttributeTypes: map[string]tftypes.Type{"entrypoint": tftypes.String}}
+	existing := tftypes.NewValue(objType, map[string]tftypes.Value{"entrypoint": tftypes.NewValue(tftypes.String, nil)})
+	none := tftypes.NewValue(objType, nil)
+	api, worker := types.StringValue("./cmd/api"), types.StringValue("./cmd/worker")
+
+	for _, tc := range []struct {
+		name              string
+		state, plan       types.String
+		stateRaw, planRaw tftypes.Value
+		wantsWarn         bool
+	}{
+		{"changed", api, worker, existing, existing, true},
+		{"changed to a value known at apply", api, types.StringUnknown(), existing, existing, true},
+		{"unchanged", api, api, existing, existing, false},
+		{"removed", api, types.StringNull(), existing, existing, false},
+		{"added after an import", types.StringNull(), api, existing, existing, false},
+		{"create", types.StringNull(), api, none, existing, false},
+		{"destroy", api, types.StringNull(), existing, none, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := planmodifier.StringRequest{
+				Path:       path.Root("entrypoint"),
+				StateValue: tc.state,
+				PlanValue:  tc.plan,
+				State:      tfsdk.State{Schema: sch, Raw: tc.stateRaw},
+				Plan:       tfsdk.Plan{Schema: sch, Raw: tc.planRaw},
+			}
+			resp := &planmodifier.StringResponse{PlanValue: tc.plan}
+			entrypointChangeWarning{}.PlanModifyString(context.Background(), req, resp)
+			if resp.Diagnostics.HasError() || resp.RequiresReplace || !resp.PlanValue.Equal(tc.plan) {
+				t.Fatalf("want at most a warning, got %+v", resp)
+			}
+			if got := resp.Diagnostics.WarningsCount() == 1; got != tc.wantsWarn {
+				t.Fatalf("warned = %v, want %v: %v", got, tc.wantsWarn, resp.Diagnostics)
+			}
+		})
+	}
+}

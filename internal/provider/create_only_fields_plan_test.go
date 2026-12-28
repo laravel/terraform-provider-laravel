@@ -490,8 +490,8 @@ func TestApplicationUnknownStarterKitPlan(t *testing.T) {
 
 // TestApplicationStarterKitConflictPlan rejects a starter kit combined with a root
 // directory, which the API refuses, and, on a new application, with
-// serving_mode or build_command, which the API refuses when it creates one from
-// a starter kit. Nothing is created.
+// serving_mode, build_command or entrypoint, which the API refuses when it
+// creates one from a starter kit. Nothing is created.
 func TestApplicationStarterKitConflictPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	kit := "  starter_kit = \"laravel\"\n"
@@ -516,6 +516,10 @@ func TestApplicationStarterKitConflictPlan(t *testing.T) {
 			{
 				Config:      applicationConfig(baseURL, kit+"  serving_mode = \"static\"\n  build_command = \"npm run build\""),
 				ExpectError: refused(`serving_mode\s+and\s+build_command`),
+			},
+			{
+				Config:      applicationConfig(baseURL, kit+`  entrypoint = "./cmd/server"`),
+				ExpectError: refused(`entrypoint`),
 			},
 		},
 	})
@@ -608,6 +612,136 @@ func TestApplicationStarterKitConflictExistingPlan(t *testing.T) {
 			},
 		},
 	})
+}
+
+// goServicesConfig is an application from a repository whose entrypoint Laravel
+// Cloud cannot choose.
+func goServicesConfig(baseURL, extra string) string {
+	return providerCfg(baseURL) + fmt.Sprintf(`
+resource "laravel_cloud_application" "app" {
+  name       = "go-services"
+  repository = %q
+  region     = "us-east-2"
+%s
+}
+`, fakeGoServicesRepository, extra)
+}
+
+// TestApplicationEntrypointPlan creates an application that needs an
+// entrypoint. Without one, or with one Laravel Cloud does not accept, the apply
+// reports the API's refusal and creates nothing. Afterwards a new entrypoint,
+// or none, is only recorded: the application is never replaced.
+func TestApplicationEntrypointPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_application.app"
+	recorded := func(entrypoint knownvalue.Check) []statecheck.StateCheck {
+		return []statecheck.StateCheck{statecheck.ExpectKnownValue(addr, tfjsonpath.New("entrypoint"), entrypoint)}
+	}
+	expect := func(action plancheck.ResourceActionType) resource.ConfigPlanChecks {
+		return resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(addr, action)}}
+	}
+	createdOnce := func(*terraform.State) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if len(f.appCreates) != 1 || ptrValue(f.appCreates[0].Entrypoint) != "./cmd/api" {
+			return fmt.Errorf("want one create with entrypoint ./cmd/api, got %+v", f.appCreates)
+		}
+		return nil
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      goServicesConfig(baseURL, ""),
+				ExpectError: regexp.MustCompile(`(?s)status 422.*Select\s+an\s+entrypoint:\s+\./cmd/api\s+or\s+\./cmd/worker`),
+			},
+			{
+				Config:      goServicesConfig(baseURL, `  entrypoint = "cmd/api"`),
+				ExpectError: regexp.MustCompile(`(?s)status 422.*The\s+entrypoint\s+\\"cmd/api\\"\s+is\s+invalid`),
+			},
+			{
+				Config:            goServicesConfig(baseURL, `  entrypoint = "./cmd/api"`),
+				ConfigStateChecks: recorded(knownvalue.StringExact("./cmd/api")),
+				Check:             createdOnce,
+			},
+			{
+				Config:           goServicesConfig(baseURL, `  entrypoint = "./cmd/api"`),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+			{
+				ResourceName:            addr,
+				ImportState:             true,
+				ImportStateVerify:       true,
+				ImportStateVerifyIgnore: []string{"entrypoint"},
+			},
+			{
+				Config:            goServicesConfig(baseURL, `  entrypoint = "./cmd/worker"`),
+				ConfigPlanChecks:  expect(plancheck.ResourceActionUpdate),
+				ConfigStateChecks: recorded(knownvalue.StringExact("./cmd/worker")),
+				Check:             createdOnce,
+			},
+			{
+				Config:            goServicesConfig(baseURL, ""),
+				ConfigPlanChecks:  expect(plancheck.ResourceActionUpdate),
+				ConfigStateChecks: recorded(knownvalue.Null()),
+				Check:             createdOnce,
+			},
+			// As after an import: nothing recorded, one configured.
+			{
+				Config:            goServicesConfig(baseURL, `  entrypoint = "./cmd/api"`),
+				ConfigPlanChecks:  expect(plancheck.ResourceActionUpdate),
+				ConfigStateChecks: recorded(knownvalue.StringExact("./cmd/api")),
+				Check:             createdOnce,
+			},
+		},
+	})
+}
+
+// TestApplicationEntrypointReplacementPlan sends the configured entrypoint to
+// the application that replaces an existing one.
+func TestApplicationEntrypointReplacementPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	config := func(region, entrypoint string) string {
+		return strings.Replace(goServicesConfig(baseURL, fmt.Sprintf("  entrypoint = %q", entrypoint)), "us-east-2", region, 1)
+	}
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config("us-east-2", "./cmd/api")},
+			{
+				Config: config("eu-west-1", "./cmd/worker"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("laravel_cloud_application.app", plancheck.ResourceActionDestroyBeforeCreate),
+				}},
+				Check: func(*terraform.State) error {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if len(f.appCreates) != 2 || ptrValue(f.appCreates[1].Entrypoint) != "./cmd/worker" {
+						return fmt.Errorf("want a second create with entrypoint ./cmd/worker, got %+v", f.appCreates)
+					}
+					return nil
+				},
+			},
+		},
+	})
+}
+
+// TestApplicationEntrypointInvalidPlan refuses an empty entrypoint, one with
+// whitespace, which Laravel Cloud would trim or refuse, and one that is too
+// long.
+func TestApplicationEntrypointInvalidPlan(t *testing.T) {
+	_, baseURL := newFakeCloud(t)
+	var steps []resource.TestStep
+	for _, entrypoint := range []string{"", "   ", " ./cmd/api", "./cmd/my api", "./" + strings.Repeat("a", 254)} {
+		steps = append(steps, resource.TestStep{
+			Config:      goServicesConfig(baseURL, fmt.Sprintf("  entrypoint = %q", entrypoint)),
+			PlanOnly:    true,
+			ExpectError: regexp.MustCompile(`(?s)Invalid Attribute Value.*entrypoint`),
+		})
+	}
+	resource.Test(t, resource.TestCase{ProtoV6ProviderFactories: testAccProtoV6ProviderFactories, Steps: steps})
 }
 
 func bucketConfig(baseURL, extra string) string {

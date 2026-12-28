@@ -47,6 +47,7 @@ type ApplicationResourceModel struct {
 	ServingMode               types.String `tfsdk:"serving_mode"`
 	ServingRoot               types.String `tfsdk:"serving_root"`
 	BuildCommand              types.String `tfsdk:"build_command"`
+	Entrypoint                types.String `tfsdk:"entrypoint"`
 	Framework                 types.String `tfsdk:"framework"`
 	Language                  types.String `tfsdk:"language"`
 	Notes                     types.String `tfsdk:"notes"`
@@ -142,8 +143,8 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"laravel, laravel-react, nextjs or laravel-go. Laravel Cloud checks the value when it creates the " +
 					"application, so a starter kit it does not offer fails the apply, not the plan. repository then names a new GitHub " +
 					"repository (owner/name) to create, which must not exist yet, and source_control_provider_type must be github. " +
-					"It cannot be combined with root_directory, and the plan refuses serving_mode or build_command next to it on a new " +
-					"application, as Laravel Cloud would. " +
+					"It cannot be combined with root_directory, and the plan refuses serving_mode, build_command or entrypoint next to it " +
+					"on a new application, as Laravel Cloud would. " +
 					"It is used only when the application is created: on an existing application, a different starter kit is refused, " +
 					"and removing it only records the change. A plan that replaces the application, such as a new region, -replace or " +
 					"replace_triggered_by, is refused while it is set, because the new application would be created from the starter kit " +
@@ -241,6 +242,28 @@ func (r *ApplicationResource) Schema(_ context.Context, _ resource.SchemaRequest
 					warnIfNotReported(),
 				},
 			},
+			"entrypoint": schema.StringAttribute{
+				Optional: true,
+				Description: "What the default environment runs, relative to root_directory: for example ./cmd/server for a Go " +
+					"package or public/index.php for a PHP application (max 255 chars). Leave unset to let Laravel Cloud detect " +
+					"it. Creating the application fails without it when Laravel Cloud cannot, as for a Go module with several " +
+					"main packages or none, or a PHP application without a framework it recognizes; the error lists the " +
+					"entrypoints it found. It has no effect with serving_mode = \"static\". " +
+					"Used only when the application is created: change what an application that is not PHP builds and runs " +
+					"afterwards with build_command and start_command on laravel_cloud_environment; a PHP application keeps its " +
+					"entrypoint. Changing it here only records the new value. " +
+					"The API never reports it back, so the first plan after an import shows it being added; applying that plan only records the value.",
+				Validators: []validator.String{
+					stringvalidator.LengthBetween(1, 255),
+					// Laravel Cloud trims the value, reads an empty one as none,
+					// and accepts no entrypoint with whitespace in it.
+					stringvalidator.RegexMatches(regexp.MustCompile(`^\S+$`), "must name an entrypoint, with no whitespace"),
+				},
+				PlanModifiers: []planmodifier.String{
+					warnIfNotReported(),
+					entrypointChangeWarning{},
+				},
+			},
 			"framework": schema.StringAttribute{
 				Computed:    true,
 				Description: "Framework of the default environment, as Laravel Cloud detected it (such as laravel, nextjs).",
@@ -325,6 +348,7 @@ func (r *ApplicationResource) Create(ctx context.Context, req resource.CreateReq
 		createReq.Serving = &client.ServingRequest{Mode: plan.ServingMode.ValueString(), Root: *nullableStringRequest(plan.ServingRoot)}
 	}
 	createReq.BuildCommand = plan.BuildCommand.ValueStringPointer()
+	createReq.Entrypoint = plan.Entrypoint.ValueStringPointer()
 
 	app, err := r.client.CreateApplication(ctx, createReq)
 	if err != nil {
@@ -705,7 +729,7 @@ func (starterKitPlanModifier) PlanModifyString(ctx context.Context, req planmodi
 
 // refuseStarterKitOnCreate refuses, in the plan for a create, a starter kit
 // that Laravel Cloud would refuse: on an application that replaces an existing
-// one, or with serving_mode or build_command.
+// one, or with serving_mode, build_command or entrypoint.
 func refuseStarterKitOnCreate(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if req.PlanValue.IsNull() {
 		return
@@ -730,20 +754,20 @@ func refuseStarterKitOnCreate(ctx context.Context, req planmodifier.StringReques
 			"with a new repository.", r.reason()))
 }
 
-// refuseStarterKitConflicts refuses serving_mode and build_command next to a
-// starter kit on a new application, which Laravel Cloud refuses when it creates
-// the application. Only the create is refused: on an existing application
-// either value, like the starter kit itself, may only be recorded. Laravel
-// Cloud ignores a blank build_command, so only a nonblank one is refused. A
-// value known only at apply passes the first plan; Terraform plans again with
-// it before the create, and the check refuses it then, before anything is
-// sent.
+// refuseStarterKitConflicts refuses serving_mode, build_command and entrypoint
+// next to a starter kit on a new application, which Laravel Cloud refuses when
+// it creates the application. Only the create is refused: on an existing
+// application each value, like the starter kit itself, may only be recorded.
+// Laravel Cloud ignores a blank build_command, so only a nonblank one is
+// refused. A value known only at apply passes the first plan; Terraform plans
+// again with it before the create, and the check refuses it then, before
+// anything is sent.
 func refuseStarterKitConflicts(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
 	if req.PlanValue.IsUnknown() {
 		return
 	}
 	var conflicts []string
-	for _, name := range []string{"serving_mode", "build_command"} {
+	for _, name := range []string{"serving_mode", "build_command", "entrypoint"} {
 		var v types.String
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(name), &v)...)
 		if !v.IsNull() && !v.IsUnknown() && strings.TrimSpace(v.ValueString()) != "" {
@@ -757,6 +781,36 @@ func refuseStarterKitConflicts(ctx context.Context, req planmodifier.StringReque
 	resp.Diagnostics.AddAttributeError(req.Path, "Starter kit cannot be combined with "+names,
 		fmt.Sprintf("Laravel Cloud refuses %[1]s when it creates an application from a starter kit. Remove %[1]s, "+
 			"or remove starter_kit to create the application from an existing repository.", names))
+}
+
+// entrypointChangeWarning warns that a new entrypoint on an existing
+// application is only recorded: Laravel Cloud reads it when it creates the
+// application and cannot change it afterwards. It does not replace the
+// application, because that deletes its environments before Laravel Cloud checks
+// the new entrypoint, so a typo would leave no application.
+type entrypointChangeWarning struct{}
+
+func (entrypointChangeWarning) Description(context.Context) string {
+	return "Warns that a new entrypoint on an existing application is only recorded."
+}
+
+func (m entrypointChangeWarning) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (entrypointChangeWarning) PlanModifyString(_ context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	// warnIfNotReported covers a value added to an existing application.
+	if req.StateValue.IsNull() || req.PlanValue.IsNull() || req.PlanValue.Equal(req.StateValue) {
+		return
+	}
+	resp.Diagnostics.AddAttributeWarning(req.Path, "New entrypoint is only recorded",
+		"Laravel Cloud uses the entrypoint only when it creates an application. Unless something else in this plan replaces "+
+			"the application, applying records the new entrypoint in state and changes nothing in Laravel Cloud. To change what "+
+			"an application that is not PHP builds and runs, set build_command and start_command on its "+
+			"laravel_cloud_environment. A PHP application keeps the entrypoint it was created with.")
 }
 
 // providerChangeOnReplacePlanModifier refuses a new source_control_provider_type

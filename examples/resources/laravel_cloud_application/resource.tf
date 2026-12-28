@@ -19,3 +19,14 @@ resource "laravel_cloud_application" "docs" {
   build_command = "npm ci && npm run build"
   serving_root  = "dist"
 }
+
+# A Go module with more than one main package. Laravel Cloud can't tell which
+# one to run, so entrypoint names it.
+resource "laravel_cloud_application" "api" {
+  name                         = "my-api"
+  repository                   = "my-org/my-services"
+  region                       = "us-east-2"
+  source_control_provider_type = "github"
+
+  entrypoint = "./cmd/api"
+}

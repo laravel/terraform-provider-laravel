@@ -103,6 +103,8 @@ type CreateApplicationRequest struct {
 	// the build command only for a static site.
 	Serving      *ServingRequest `json:"serving,omitempty"`
 	BuildCommand *string         `json:"build_command,omitempty"`
+	// Entrypoint is required when Cloud cannot detect one.
+	Entrypoint *string `json:"entrypoint,omitempty"`
 }
 
 type UpdateApplicationRequest struct {
