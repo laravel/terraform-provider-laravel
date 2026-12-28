@@ -259,9 +259,7 @@ jobs:
 
       - name: Run plan-check tests
         if: env.RELEASE_ONLY != 'true'
-        env:
-          TF_ACC: "1"
-        run: go test ./internal/provider/ -count=1 -run 'Plan$' -timeout 15m
+        run: ./scripts/plan-tests.sh
 
   # govulncheck reports only the vulnerabilities the provider's code can
   # reach, in the Go modules it uses and in the standard library of the Go

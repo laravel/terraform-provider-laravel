@@ -21,9 +21,9 @@ testacc:
 	TF_ACC=1 go test ./... -v -count=1 -parallel=4 -timeout 240m
 
 # Plan-check tests run real terraform plan/apply against an in-memory fake API.
-# They need TF_ACC=1 and a terraform binary, but no token and no network.
+# They need a terraform binary, but no token and no network.
 testplan:
-	TF_ACC=1 go test ./internal/provider/ -v -count=1 -run 'Plan$$' -timeout 5m
+	@"$(CURDIR)/scripts/plan-tests.sh"
 
 vet:
 	@echo "==> Running go vet..."
