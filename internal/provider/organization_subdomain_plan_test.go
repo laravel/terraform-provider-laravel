@@ -496,6 +496,111 @@ func TestOrganizationSubdomainLateRedirectPlan(t *testing.T) {
 	}
 }
 
+// TestOrganizationSubdomainIgnoreChangesPlan: ignore_changes keeps a value of
+// the state next to the configured ones after the configuration is validated, so
+// the plan is what has to refuse a combination that is not allowed. Nothing is
+// sent then.
+func TestOrganizationSubdomainIgnoreChangesPlan(t *testing.T) {
+	const served, redirected = `environment_id = "env-fixed"`, `redirect_domain_id = "domain-fixed"`
+	for name, tc := range map[string]struct{ before, after, ignored, want string }{
+		"redirect while the environment is ignored":   {served, redirected, "environment_id", `Conflicting targets`},
+		"environment while the redirect is ignored":   {redirected, served, "redirect_domain_id", `Conflicting targets`},
+		"redirect while the wildcard is ignored":      {served + "\n  wildcard = true", redirected, "wildcard", `Unexpected wildcard`},
+		"redirect while both of the rest are ignored": {served + "\n  wildcard = true", redirected, "environment_id, wildcard", `Conflicting targets`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			f.envs["env-fixed"] = &client.EnvironmentData{ID: "env-fixed"}
+			f.objects["domain"] = map[string]map[string]any{"domain-fixed": seedDomain(map[string]any{"name": "example.com"}, "")}
+			f.parents["domain"] = map[string]string{"domain-fixed": "env-fixed"}
+			config := func(attrs string) string {
+				return providerCfg(baseURL) + fmt.Sprintf(`
+resource "laravel_cloud_organization_subdomain" "docs" {
+  organization_domain_id = %q
+  subdomain              = "docs"
+  %s
+
+  lifecycle {
+    ignore_changes = [%s]
+  }
+}
+`, fakeOrgDomainID, attrs, tc.ignored)
+			}
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: config(tc.before)},
+					{Config: config(tc.after), ExpectError: regexp.MustCompile(tc.want)},
+					{Config: config(tc.before), ConfigPlanChecks: planNothing()},
+				},
+			})
+			if len(f.subdomains.writes) != 1 {
+				t.Errorf("sent %v, want only the create", f.subdomains.writes)
+			}
+		})
+	}
+}
+
+// TestOrganizationSubdomainIgnoredTargetPlan: a subdomain disconnected outside
+// Terraform stays that way while its target is ignored, and cannot be given a
+// wildcard then. A new name replaces it, which connects it again, as Terraform
+// creates a replacement from the configuration without ignore_changes.
+func TestOrganizationSubdomainIgnoredTargetPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	f.envs["env-fixed"] = &client.EnvironmentData{ID: "env-fixed"}
+	config := func(label, extra string) string {
+		return providerCfg(baseURL) + fmt.Sprintf(`
+resource "laravel_cloud_organization_subdomain" "docs" {
+  organization_domain_id = %q
+  subdomain              = %q
+  %s
+
+  lifecycle {
+    ignore_changes = [environment_id]
+  }
+}
+`, fakeOrgDomainID, label, extra)
+	}
+	const served = `environment_id = "env-fixed"`
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config("docs", served)},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.deleteDomain(f.domainOf("docs.acme-demo.dev"))
+				},
+				Config:           config("docs", served),
+				ConfigPlanChecks: planNothing(),
+			},
+			{Config: config("docs", served+"\n  wildcard = true"), ExpectError: regexp.MustCompile(`Missing target`)},
+			{
+				Config: config("manual", served+"\n  wildcard = true"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(docsSubdomain, "environment_id", "env-fixed"),
+					resource.TestCheckResourceAttr(docsSubdomain, "wildcard", "true"),
+				),
+			},
+			{
+				Config: config("guide", `redirect_domain_id = "domain-fixed"`),
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.objects["domain"]["domain-fixed"] = seedDomain(map[string]any{"name": "example.com"}, "")
+					f.parents["domain"]["domain-fixed"] = "env-fixed"
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(docsSubdomain, "redirect_domain_id", "domain-fixed"),
+					resource.TestCheckNoResourceAttr(docsSubdomain, "environment_id"),
+				),
+			},
+		},
+	})
+}
+
 // TestOrganizationSubdomainKnownDomainPlan: the plan shows a domain_id that
 // stays, and leaves one that may change for the apply.
 func TestOrganizationSubdomainKnownDomainPlan(t *testing.T) {

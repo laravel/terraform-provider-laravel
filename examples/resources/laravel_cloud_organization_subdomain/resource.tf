@@ -1,3 +1,16 @@
+resource "laravel_cloud_application" "example" {
+  name                         = "my-app"
+  repository                   = "my-org/my-app"
+  region                       = "us-east-2"
+  source_control_provider_type = "github"
+}
+
+resource "laravel_cloud_environment" "production" {
+  application_id = laravel_cloud_application.example.id
+  name           = "production"
+  branch         = "main"
+}
+
 data "laravel_cloud_organization_domains" "example" {
   name = "example.com"
 }

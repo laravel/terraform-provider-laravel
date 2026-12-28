@@ -175,9 +175,10 @@ func (r *OrganizationSubdomainResource) ValidateConfig(ctx context.Context, req 
 	}
 }
 
-// ModifyPlan keeps the domain_id of a subdomain that goes on pointing where it
-// does. Pointing it somewhere else, or changing its wildcard, can give it
-// another, which only the apply knows.
+// ModifyPlan refuses a change that ignore_changes makes contradictory, and
+// keeps the domain_id of a subdomain that goes on pointing where it does.
+// Pointing it somewhere else, or changing its wildcard, can give it another,
+// which only the apply knows.
 func (r *OrganizationSubdomainResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -185,10 +186,37 @@ func (r *OrganizationSubdomainResource) ModifyPlan(ctx context.Context, req reso
 	var plan, state OrganizationSubdomainResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	if resp.Diagnostics.HasError() || !plan.pointsLike(state) {
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("domain_id"), state.DomainID)...)
+	if plan.pointsLike(state) {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("domain_id"), state.DomainID)...)
+		return
+	}
+	// Terraform creates a replacement from the configuration as written, which
+	// is validated already.
+	if plan.OrganizationDomainID.Equal(state.OrganizationDomainID) && plan.Subdomain.Equal(state.Subdomain) {
+		plan.refuseIgnoredConflict(&resp.Diagnostics)
+	}
+}
+
+// refuseIgnoredConflict refuses a planned update to a combination of targets
+// and wildcard that the configuration cannot have. ignore_changes makes one by
+// keeping a value of the state next to the configured ones, after the
+// configuration is validated.
+func (m OrganizationSubdomainResourceModel) refuseIgnoredConflict(diags *diag.Diagnostics) {
+	const remedy = " Remove environment_id, redirect_domain_id and wildcard from ignore_changes to change where the subdomain points."
+	switch {
+	case isSet(m.EnvironmentID) && isSet(m.RedirectDomainID):
+		diags.AddError("Conflicting targets", "The planned subdomain has both an environment_id and a redirect_domain_id, "+
+			"because lifecycle ignore_changes keeps the one in the state."+remedy)
+	case m.EnvironmentID.IsNull() && m.RedirectDomainID.IsNull():
+		diags.AddError("Missing target", "The planned subdomain has neither an environment_id nor a redirect_domain_id, "+
+			"because lifecycle ignore_changes ignores the configured one."+remedy)
+	case m.Wildcard.ValueBool() && isSet(m.RedirectDomainID):
+		diags.AddAttributeError(path.Root("wildcard"), "Unexpected wildcard", "Only a subdomain that an environment serves can "+
+			"have a wildcard, and the planned one redirects: lifecycle ignore_changes keeps a value of the state."+remedy)
+	}
 }
 
 func (r *OrganizationSubdomainResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
