@@ -182,10 +182,15 @@ it runs any plan or apply, and a `terraform` binary on `PATH`.
 make testplan
 ```
 
-Or directly:
+This splits the tests over four processes that run at the same time. Set
+`PLAN_TEST_PROCESSES` to use more or fewer. CI runs the same script,
+`scripts/plan-tests.sh`, so a new plan-check test needs a name that ends in
+`Plan` to run there.
+
+To run one test, or a few:
 
 ```sh
-TF_ACC=1 go test ./internal/provider/ -v -run 'Plan$' -timeout 5m
+TF_ACC=1 go test ./internal/provider/ -v -run 'TestOrganizationSubdomain.*Plan$'
 ```
 
 Without `TF_ACC=1` these tests are skipped, so they do not run as part of
