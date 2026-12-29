@@ -286,3 +286,105 @@ resource "terraform_data" "addon" {
 		},
 	})
 }
+
+// TestEnvironmentBuildAddonVersionsTakeoverRefusedPlan: when Laravel Cloud
+// refuses the version while Terraform takes over a default environment, nothing
+// that depends on the environment runs. A deployment would build it with
+// another version, and the next apply would not deploy again.
+func TestEnvironmentBuildAddonVersionsTakeoverRefusedPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	config := func(version string) string {
+		_, production := takeoverConfig(baseURL, fmt.Sprintf(`
+  build_addons         = ["valkey-glide"]
+  build_addon_versions = { "valkey-glide" = %q }
+`, version))
+		return production + `
+resource "laravel_cloud_deployment" "deploy" {
+  environment_id = laravel_cloud_environment.production.id
+}
+`
+	}
+	deployments := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.objects["deployment"])
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config:      config("9.9.9"),
+				ExpectError: regexp.MustCompile(`must\s+be\s+one\s+of\s+these\s+versions`),
+			},
+			{
+				PreConfig: func() {
+					if n := deployments(); n != 0 {
+						t.Errorf("%d deployments ran without the configured version", n)
+					}
+				},
+				Config: config("1.2.0"),
+				Check: resource.ComposeTestCheckFunc(buildAddonsSent(f, valkeyGlideAt("1.2.0")), func(*terraform.State) error {
+					if n := deployments(); n != 1 {
+						return fmt.Errorf("want 1 deployment, got %d", n)
+					}
+					return nil
+				}),
+			},
+		},
+	})
+}
+
+// TestEnvironmentBuildAddonVersionsIgnoredAddonsPlan: with build_addons in
+// ignore_changes, the plan holds the add-ons the environment has rather than
+// the configured ones. A version for one it does not have would never be sent,
+// so the plan fails. Versions carried over by ignore_changes are not refused.
+func TestEnvironmentBuildAddonVersionsIgnoredAddonsPlan(t *testing.T) {
+	config := func(baseURL, addons, version, ignored string) string {
+		return environmentSettingsConfig(baseURL, fmt.Sprintf(`
+  build_addons         = %s
+  build_addon_versions = %s
+  lifecycle {
+    ignore_changes = [%s]
+  }
+`, addons, version, ignored))
+	}
+	const both, only, pinned = `["ffmpeg", "valkey-glide"]`, `["ffmpeg"]`, `{ "valkey-glide" = "1.2.0" }`
+
+	t.Run("build_addons", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: config(baseURL, both, pinned, "build_addons")},
+				{
+					PreConfig:   setFakeBuildAddons(f, map[string]string{}, "ffmpeg"),
+					Config:      config(baseURL, both, `{ "valkey-glide" = "1.3.0" }`, "build_addons"),
+					ExpectError: regexp.MustCompile(`the\s+environment\s+does\s+not\s+have`),
+				},
+				{
+					// Installed again outside Terraform, the version is set.
+					PreConfig: setFakeBuildAddons(f, map[string]string{"valkey-glide": "1.2.0"}, "ffmpeg", "valkey-glide"),
+					Config:    config(baseURL, both, `{ "valkey-glide" = "1.3.0" }`, "build_addons"),
+					Check:     buildAddonsSent(f, "ffmpeg", valkeyGlideAt("1.3.0")),
+				},
+			},
+		})
+	})
+	t.Run("build_addon_versions", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		resource.Test(t, resource.TestCase{
+			ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+			Steps: []resource.TestStep{
+				{Config: config(baseURL, both, pinned, "build_addon_versions")},
+				{
+					Config: config(baseURL, only, "{}", "build_addon_versions"),
+					Check:  buildAddonsSent(f, "ffmpeg"),
+				},
+				{
+					Config:           config(baseURL, only, "{}", "build_addon_versions"),
+					ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				},
+			},
+		})
+	})
+}

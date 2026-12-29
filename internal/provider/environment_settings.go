@@ -8,6 +8,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
@@ -127,18 +128,13 @@ func buildAddonVersionsDiffer(plan, current types.Map) bool {
 }
 
 // validateBuildAddonVersions refuses a version for an add-on that build_addons
-// does not install, and an empty one, which would be sent as no version. An
-// add-on that is unknown here may still turn out to be the missing one.
+// does not install, and an empty one, which would be sent as no version.
 func validateBuildAddonVersions(ctx context.Context, config tfsdk.Config, diags *diag.Diagnostics) {
 	var addons types.Set
 	var versions types.Map
 	diags.Append(config.GetAttribute(ctx, path.Root("build_addons"), &addons)...)
 	diags.Append(config.GetAttribute(ctx, path.Root("build_addon_versions"), &versions)...)
 
-	known := !addons.IsUnknown()
-	for _, e := range addons.Elements() {
-		known = known && !e.IsUnknown()
-	}
 	for slug, version := range versions.Elements() {
 		at := path.Root("build_addon_versions").AtMapKey(slug)
 		if v, ok := version.(types.String); ok && !v.IsUnknown() && v.ValueString() == "" {
@@ -146,12 +142,51 @@ func validateBuildAddonVersions(ctx context.Context, config tfsdk.Config, diags 
 				fmt.Sprintf("build_addon_versions has no version for %q. Set one, or remove the entry to keep the "+
 					"version the add-on has.", slug))
 		}
-		if known && !slices.ContainsFunc(addons.Elements(), types.StringValue(slug).Equal) {
+		if lacksBuildAddon(addons, slug) {
 			diags.AddAttributeError(at, "Version of a build add-on that is not installed",
 				fmt.Sprintf("build_addon_versions sets a version for %q, which is not in build_addons. Add it there, "+
 					"or remove its version.", slug))
 		}
 	}
+}
+
+// lacksBuildAddon reports whether slug is certainly not one of the add-ons. One
+// that is still unknown may turn out to be it.
+func lacksBuildAddon(addons types.Set, slug string) bool {
+	return !addons.IsUnknown() && !slices.ContainsFunc(addons.Elements(), func(e attr.Value) bool {
+		return e.IsUnknown() || e.Equal(types.StringValue(slug))
+	})
+}
+
+// refuseVersionOfMissingBuildAddon refuses a plan that changes the version of
+// an add-on the environment will not have. The configuration was checked for
+// that already, so it happens only with build_addons in ignore_changes, which
+// puts the add-ons the environment has in the plan. The version would never be
+// sent, and every plan would offer it again.
+func refuseVersionOfMissingBuildAddon(ctx context.Context, req resource.ModifyPlanRequest, diags *diag.Diagnostics) {
+	var addons types.Set
+	var planned, current types.Map
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("build_addons"), &addons)...)
+	diags.Append(req.Plan.GetAttribute(ctx, path.Root("build_addon_versions"), &planned)...)
+	diags.Append(req.State.GetAttribute(ctx, path.Root("build_addon_versions"), &current)...)
+
+	have := current.Elements()
+	for slug, version := range planned.Elements() {
+		// A version that does not change needs no update, as when
+		// ignore_changes carries over the one of an add-on being removed.
+		if !version.Equal(have[slug]) && lacksBuildAddon(addons, slug) {
+			diags.AddAttributeError(path.Root("build_addon_versions").AtMapKey(slug),
+				"Version of a build add-on that is not installed",
+				fmt.Sprintf("build_addon_versions sets a version for %q, which the environment does not have. Terraform "+
+					"does not install it either, most likely because build_addons is listed in lifecycle.ignore_changes. "+
+					"Install the add-on in Laravel Cloud, remove its version, or remove build_addons from ignore_changes.", slug))
+		}
+	}
+}
+
+// setsBuildAddonVersion reports whether an update sets the version of an add-on.
+func setsBuildAddonVersion(req *client.UpdateEnvironmentRequest) bool {
+	return req.BuildAddons != nil && slices.ContainsFunc(*req.BuildAddons, func(a client.BuildAddon) bool { return a.Version != "" })
 }
 
 // mapSettingsToState copies the readable settings from an API response.
