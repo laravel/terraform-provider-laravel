@@ -46,11 +46,13 @@ action "laravel_cloud_deploy" "example" {
 }
 
 # An action runs right after the resource that triggers it, while others in the
-# same apply may still be changing. This resource changes when any of its input
-# does, and only after all of it is applied, so the environment is deployed
-# once, with every change.
+# same apply may still be changing. This resource changes only after everything
+# in its input is applied, so the environment is deployed once, with every
+# change. List each value whose change should deploy the environment.
 resource "terraform_data" "deploy" {
   input = [
+    laravel_cloud_environment.example.id,
+    laravel_cloud_environment.example.branch,
     laravel_cloud_environment.example.node_version,
     laravel_cloud_environment_variables.example.variables,
   ]
