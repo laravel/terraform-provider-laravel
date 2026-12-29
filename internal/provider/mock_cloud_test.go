@@ -63,7 +63,8 @@ type fakeCloud struct {
 	failEnvDeletes    int
 	// limitVanityDomains makes the API take one vanity domain per environment
 	// and refuse any request after it, as the real one does for 30 minutes.
-	// vanityDomainsSet holds the environments that had theirs.
+	// vanityDomainsSet holds the environments that had theirs. One not in it
+	// has a generated vanity domain, which Laravel Cloud may replace.
 	limitVanityDomains bool
 	vanityDomainsSet   map[string]bool
 	// promoteOnUpdate makes an environment its application's default when an
@@ -970,10 +971,6 @@ func (f *fakeCloud) setVanityDomain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("server error"))
 		return
 	}
-	if f.limitVanityDomains && f.vanityDomainsSet[env.ID] {
-		writeError(w, http.StatusTooManyRequests, fmt.Errorf("The vanity domain may only be updated once every 30 minutes."))
-		return
-	}
 	// Like the real API, it refuses while vanity domains are off.
 	if u := env.Attributes.UsesVanityDomain; u != nil && !*u {
 		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("This environment does not have vanity domains enabled."))
@@ -982,6 +979,10 @@ func (f *fakeCloud) setVanityDomain(w http.ResponseWriter, r *http.Request) {
 	// The real API takes one DNS label and reports the full hostname.
 	if !regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`).MatchString(req.Name) || len(req.Name) < 3 {
 		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("the domain must have 63 characters or fewer, contain only lowercase letters, numbers, and dashes"))
+		return
+	}
+	if f.limitVanityDomains && f.vanityDomainsSet[env.ID] {
+		writeError(w, http.StatusTooManyRequests, fmt.Errorf("The vanity domain may only be updated once every 30 minutes."))
 		return
 	}
 	host := req.Name + "." + fakeVanityZone

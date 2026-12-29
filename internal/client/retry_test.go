@@ -105,3 +105,21 @@ func TestIsNotFoundUnwrapsWrappedErrors(t *testing.T) {
 		t.Error("IsNotFound matched a non-API error")
 	}
 }
+
+// TestIsVanityDomainLimited: only the vanity domain's own limit counts, not
+// the API's general rate limit, which says nothing about the vanity domain.
+func TestIsVanityDomainLimited(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("setting: %w", &APIError{StatusCode: 429, Body: `{"message":"The vanity domain may only be updated once every 30 minutes."}`}), true},
+		{&APIError{StatusCode: 429, Body: `{"message":"Too Many Attempts."}`}, false},
+		{&APIError{StatusCode: 422, Body: `{"message":"This environment does not have vanity domains enabled."}`}, false},
+		{nil, false},
+	} {
+		if got := IsVanityDomainLimited(tc.err); got != tc.want {
+			t.Errorf("IsVanityDomainLimited(%v) = %t, want %t", tc.err, got, tc.want)
+		}
+	}
+}

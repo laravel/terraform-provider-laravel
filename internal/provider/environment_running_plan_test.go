@@ -217,10 +217,9 @@ func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 			startedWith: []startCheck{vanityIsSet},
 		},
 		{
-			name:         "both",
+			name:         "settings next to a vanity domain",
 			extra:        "  color         = \"red\"\n  vanity_domain = \"takeover-prod\"\n",
 			failSettings: true,
-			failVanity:   true,
 			startedWith:  []startCheck{colorIsRed, vanityIsSet},
 		},
 	} {

@@ -33,53 +33,135 @@ func TestEnvironmentTakeoverRefusedPlan(t *testing.T) {
 		}
 		return nil
 	}
+	vanityNotSet := func(e *client.EnvironmentData) error {
+		if vanityIsSet(e) == nil {
+			return fmt.Errorf("the vanity domain was set")
+		}
+		return nil
+	}
+	vanityDomainsAre := func(want bool) func(*client.EnvironmentData) error {
+		return func(e *client.EnvironmentData) error {
+			if !reportsBool(e.Attributes.UsesVanityDomain, want) {
+				return fmt.Errorf("vanity domains on = %t, want %t", !want, want)
+			}
+			return nil
+		}
+	}
+	postDeployIsSet := func(e *client.EnvironmentData) error {
+		if got := ptrValue(e.Attributes.PostDeployCommand.Value); got != "php artisan queue:restart" {
+			return fmt.Errorf("post-deploy command %q, want php artisan queue:restart", got)
+		}
+		return nil
+	}
+	allowPostDeploy := func(_ *fakeCloud, e *client.EnvironmentData) { e.Attributes.PostDeployCommand.Reported = true }
+	type check = func(*client.EnvironmentData) error
 	for _, tc := range []struct {
 		name, settings string
 		// refuse makes Laravel Cloud refuse part of the configuration once,
 		// and allow makes it take it, where refusing is not a one-off.
-		refuse func(f *fakeCloud)
-		allow  func(e *client.EnvironmentData)
+		refuse, allow func(f *fakeCloud, e *client.EnvironmentData)
 		// refused is the error that names what Laravel Cloud refused.
 		refused string
-		applied []func(*client.EnvironmentData) error
+		// failed is checked after the apply that fails, and applied after the
+		// next one.
+		failed, applied []check
 	}{
 		{
 			name:     "settings",
 			settings: "  color = \"red\"\n",
-			refuse:   func(f *fakeCloud) { f.failEnvUpdates = 1 },
+			refuse:   func(f *fakeCloud, _ *client.EnvironmentData) { f.failEnvUpdates = 1 },
 			refused:  "Could not apply the environment's settings",
-			applied:  []func(*client.EnvironmentData) error{colorIsRed},
+			applied:  []check{colorIsRed},
 		},
 		{
 			name:     "vanity domain",
 			settings: "  color         = \"red\"\n  vanity_domain = \"takeover-prod\"\n",
-			refuse:   func(f *fakeCloud) { f.failVanityDomains = 1 },
+			refuse:   func(f *fakeCloud, _ *client.EnvironmentData) { f.failVanityDomains = 1 },
 			refused:  "Could not set the environment's vanity domain",
-			applied:  []func(*client.EnvironmentData) error{colorIsRed, vanityIsSet},
+			applied:  []check{colorIsRed, vanityIsSet},
 		},
 		{
-			// The apply that failed did set the vanity domain, and Laravel
-			// Cloud takes no other request for one for a while.
-			name:     "settings after the vanity domain",
+			name:     "vanity domain too soon after another",
+			settings: "  vanity_domain = \"takeover-prod\"\n",
+			refuse: func(f *fakeCloud, e *client.EnvironmentData) {
+				f.limitVanityDomains, f.vanityDomainsSet[e.ID] = true, true
+			},
+			allow:   func(f *fakeCloud, _ *client.EnvironmentData) { f.limitVanityDomains = false },
+			refused: "Could not set the environment's vanity domain",
+			failed:  []check{vanityNotSet},
+			applied: []check{vanityIsSet},
+		},
+		{
+			// Laravel Cloud takes a vanity domain only every 30 minutes, so
+			// an apply that fails on the settings must not set it.
+			name:     "settings next to a vanity domain",
 			settings: "  color         = \"red\"\n  vanity_domain = \"takeover-prod\"\n",
-			refuse:   func(f *fakeCloud) { f.failEnvUpdates, f.limitVanityDomains = 1, true },
+			refuse:   func(f *fakeCloud, _ *client.EnvironmentData) { f.failEnvUpdates = 1 },
 			refused:  "Could not apply the environment's settings",
-			applied:  []func(*client.EnvironmentData) error{colorIsRed, vanityIsSet},
+			failed:   []check{vanityNotSet},
+			applied:  []check{colorIsRed, vanityIsSet},
+		},
+		{
+			// The environment must not become reachable without the password.
+			name: "settings that turn vanity domains on",
+			settings: `  uses_vanity_domain       = true
+  vanity_domain            = "takeover-prod"
+  uses_http_basic_auth     = true
+  http_basic_auth_password = "secret-pass"
+`,
+			refuse: func(f *fakeCloud, e *client.EnvironmentData) {
+				f.noBasicAuth, e.Attributes.UsesVanityDomain = true, ptr(false)
+			},
+			allow:   func(f *fakeCloud, _ *client.EnvironmentData) { f.noBasicAuth = false },
+			refused: "Could not apply the environment's settings",
+			failed:  []check{vanityDomainsAre(false), vanityNotSet},
+			applied: []check{vanityDomainsAre(true), vanityIsSet},
+		},
+		{
+			// Here the vanity domain goes before the settings, so the apply
+			// that failed did set it, and Laravel Cloud takes no other request
+			// for one for a while.
+			name:     "settings that turn vanity domains off",
+			settings: "  uses_vanity_domain = false\n  vanity_domain      = \"takeover-prod\"\n",
+			refuse: func(f *fakeCloud, _ *client.EnvironmentData) {
+				f.failEnvUpdates, f.limitVanityDomains = 1, true
+			},
+			refused: "Could not apply the environment's settings",
+			failed:  []check{vanityDomainsAre(true), vanityIsSet},
+			applied: []check{vanityDomainsAre(false), vanityIsSet},
+		},
+		{
+			// Once vanity domains are off, Laravel Cloud refuses to set one.
+			name:     "vanity domain before settings that turn vanity domains off",
+			settings: "  uses_vanity_domain = false\n  vanity_domain      = \"takeover-prod\"\n",
+			refuse:   func(f *fakeCloud, _ *client.EnvironmentData) { f.failVanityDomains = 1 },
+			refused:  "Could not set the environment's vanity domain",
+			failed:   []check{vanityDomainsAre(true), vanityNotSet},
+			applied:  []check{vanityDomainsAre(false), vanityIsSet},
+		},
+		{
+			// The apply that failed set the vanity domain and turned vanity
+			// domains off, so Laravel Cloud refuses any request for one.
+			name: "ignored setting with vanity domains off",
+			settings: `  uses_vanity_domain  = false
+  vanity_domain       = "takeover-prod"
+  post_deploy_command = "php artisan queue:restart"
+`,
+			refuse:  func(*fakeCloud, *client.EnvironmentData) {},
+			allow:   allowPostDeploy,
+			refused: postDeployIgnoredSummary,
+			failed:  []check{vanityDomainsAre(false), vanityIsSet},
+			applied: []check{vanityDomainsAre(false), vanityIsSet, postDeployIsSet},
 		},
 		{
 			// Laravel Cloud accepts the update but ignores the setting, as for
 			// any organization without post-deploy commands.
 			name:     "ignored setting",
 			settings: "  post_deploy_command = \"php artisan queue:restart\"\n",
-			refuse:   func(*fakeCloud) {},
-			allow:    func(e *client.EnvironmentData) { e.Attributes.PostDeployCommand.Reported = true },
+			refuse:   func(*fakeCloud, *client.EnvironmentData) {},
+			allow:    allowPostDeploy,
 			refused:  postDeployIgnoredSummary,
-			applied: []func(*client.EnvironmentData) error{func(e *client.EnvironmentData) error {
-				if got := ptrValue(e.Attributes.PostDeployCommand.Value); got != "php artisan queue:restart" {
-					return fmt.Errorf("post-deploy command %q, want php artisan queue:restart", got)
-				}
-				return nil
-			}},
+			applied:  []check{postDeployIsSet},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,7 +175,7 @@ resource "laravel_cloud_deployment" "deploy" {
 			var id string
 			// takenOver checks that production is still the same environment and
 			// how many deployments ran.
-			takenOver := func(deployments int, checks ...func(*client.EnvironmentData) error) error {
+			takenOver := func(deployments int, checks ...check) error {
 				var err error
 				if missing := onProduction(f, func(e *client.EnvironmentData) {
 					if n := len(f.objects["deployment"]); n != deployments {
@@ -119,7 +201,7 @@ resource "laravel_cloud_deployment" "deploy" {
 						PreConfig: func() {
 							if err := onProduction(f, func(e *client.EnvironmentData) {
 								id = e.ID
-								tc.refuse(f)
+								tc.refuse(f, e)
 							}); err != nil {
 								t.Error(err)
 							}
@@ -129,11 +211,11 @@ resource "laravel_cloud_deployment" "deploy" {
 					},
 					{
 						PreConfig: func() {
-							if err := takenOver(0); err != nil {
+							if err := takenOver(0, tc.failed...); err != nil {
 								t.Errorf("after the failed apply: %v", err)
 							}
 							if tc.allow != nil {
-								if err := onProduction(f, tc.allow); err != nil {
+								if err := onProduction(f, func(e *client.EnvironmentData) { tc.allow(f, e) }); err != nil {
 									t.Error(err)
 								}
 							}
@@ -176,6 +258,49 @@ func TestEnvironmentTakeoverVanityDomainsOffPlan(t *testing.T) {
 								err := onProduction(f, func(e *client.EnvironmentData) { on = reportsBool(e.Attributes.UsesVanityDomain, true) })
 								if err == nil && !on {
 									err = fmt.Errorf("vanity domains are off")
+								}
+								return err
+							},
+						),
+					},
+					{Config: production, ConfigPlanChecks: planNothing()},
+				},
+			})
+		})
+	}
+}
+
+// TestEnvironmentTakeoverSameVanityDomainPlan: a generated vanity domain
+// changes when the application is renamed, unless it was asked for, so taking
+// over an environment asks for the configured one even if the environment has
+// it already. Laravel Cloud refuses that for 30 minutes after another request,
+// which then is the one that asked for it, so the apply goes on.
+func TestEnvironmentTakeoverSameVanityDomainPlan(t *testing.T) {
+	for _, limited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("limited=%t", limited), func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			app, production := takeoverConfig(baseURL, "  vanity_domain = \"takeover-prod\"\n")
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: app},
+					{
+						PreConfig: func() {
+							if err := onProduction(f, func(e *client.EnvironmentData) {
+								e.Attributes.VanityDomain = ptr("takeover-prod." + fakeVanityZone)
+								f.limitVanityDomains, f.vanityDomainsSet[e.ID] = limited, limited
+							}); err != nil {
+								t.Error(err)
+							}
+						},
+						Config: production,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr("laravel_cloud_environment.production", "vanity_hostname", "takeover-prod."+fakeVanityZone),
+							func(*terraform.State) error {
+								asked := false
+								err := onProduction(f, func(e *client.EnvironmentData) { asked = f.vanityDomainsSet[e.ID] })
+								if err == nil && !asked {
+									err = fmt.Errorf("the vanity domain was never asked for")
 								}
 								return err
 							},

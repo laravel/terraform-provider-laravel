@@ -937,34 +937,43 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// to PATCH the environment so the remote state matches the plan.
 	// We pass origPlan so we only PATCH fields the user explicitly set
 	// (not fields that were unknown and got filled from the API).
-	// A configured vanity domain is applied through its own endpoint.
 	//
 	// The environment already exists at this point, so a failure here must NOT
 	// return early: that would leave a live, billing environment that Terraform
-	// has no record of and cannot destroy. What Laravel Cloud refuses here and
-	// in the settings update below goes into refused, handled further down.
+	// has no record of and cannot destroy. What Laravel Cloud refuses here goes
+	// into refused, handled further down.
 	var refused diag.Diagnostics
-	// Laravel Cloud takes a vanity domain only once every 30 minutes, so one
-	// the environment has already is not sent again: an apply that set it and
-	// then failed would block the next one.
-	if !configuredVanity.IsNull() && !configuredVanity.IsUnknown() && !configuredVanity.Equal(plan.VanityDomain) {
-		var updated *client.EnvironmentData
-		var err error
-		// It also refuses one while vanity domains are off, so as in Update,
-		// turning them on goes first, unless they are reported on already.
-		if on := true; origPlan.UsesVanityDomain.ValueBool() && !reportsBool(env.Attributes.UsesVanityDomain, on) {
-			_, err = updateEnvironmentWhenReady(ctx, r.client, env.ID, client.UpdateEnvironmentRequest{UsesVanityDomain: &on})
+
+	// A configured vanity domain is applied through its own endpoint, and is
+	// sent even if the environment has it already: Laravel Cloud replaces a
+	// generated one when the application is renamed, but not one it was asked
+	// for. It takes one only every 30 minutes. If it refuses the one the
+	// environment has for that reason, that one was asked for already.
+	hasVanityDomain := configuredVanity.Equal(plan.VanityDomain)
+	setVanityDomain := func() {
+		if !isSet(configuredVanity) {
+			return
 		}
-		if err == nil {
-			updated, err = applyVanityDomain(ctx, r.client, env.ID, configuredVanity)
-		}
-		if err != nil {
+		updated, err := applyVanityDomain(ctx, r.client, env.ID, configuredVanity)
+		askedForAlready := hasVanityDomain && client.IsVanityDomainLimited(err)
+		if err != nil && !askedForAlready {
 			refused.AddError("Could not set the environment's vanity domain",
 				"Laravel Cloud refused the vanity domain: "+err.Error()+".")
 		} else if updated != nil {
 			setVanityFromAPI(&plan, updated)
 		}
 		plan.VanityDomain = configuredVanity
+	}
+	// Laravel Cloud refuses a vanity domain while vanity domains are off, so
+	// it goes after the settings, which can turn them on, or before them if
+	// they turn them off. Whichever goes second is not sent if the first was
+	// refused: the next apply could not send the vanity domain again for 30
+	// minutes, or at all once they are off. If they are off already and the
+	// environment has the configured one, there is nothing to send.
+	vanityDomainsOff := isSet(origPlan.UsesVanityDomain) && !origPlan.UsesVanityDomain.ValueBool()
+	nothingToSend := hasVanityDomain && reportsBool(env.Attributes.UsesVanityDomain, false)
+	if vanityDomainsOff && !nothingToSend {
+		setVanityDomain()
 	}
 
 	// Whether the follow-up update landed, attaching what it names, and
@@ -988,7 +997,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		mapDetailsToState(env, &reported)
 		patchReq = withHTTPBasicAuth(patchReq, origPlan, reported, wo)
 	}
-	if patchReq != nil {
+	if patchReq != nil && !refused.HasError() {
 		patched, err := updateEnvironmentWhenReady(ctx, r.client, env.ID, *patchReq)
 		patchLanded = err == nil
 		if err == nil && patched != nil {
@@ -1025,22 +1034,27 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		if err != nil {
 			refused.AddError("Could not apply the environment's settings",
 				"Laravel Cloud refused the environment's settings: "+err.Error()+".")
-			// This matters if a new environment cannot be deleted again and
-			// stays in state. A refresh cannot notice every setting that was
-			// not applied: some are never read back, such as nightwatch_token
-			// and php_version, and a response may leave others out. Mark the
-			// environment for Read to drop them, so the next plan sends them.
-			// aws_role_arn has its own mark, for an update that carries it.
-			resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, []byte("true"))...)
-			if patchReq.AwsRoleArn != nil {
-				resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, []byte("true"))...)
-			}
 		}
 		// Whether PATCH succeeded or failed, we keep the plan values in
 		// state. The API may not echo back the values we sent (e.g.
 		// php_version returns "" even when we sent "8.4:1"), so using
 		// mapEnvironmentToState here would overwrite user values and
 		// cause "inconsistent result after apply".
+	}
+	if patchReq != nil && !patchLanded {
+		// This matters if a new environment cannot be deleted again and stays
+		// in state. A refresh cannot notice every setting that was not
+		// applied: some are never read back, such as nightwatch_token and
+		// php_version, and a response may leave others out. Mark the
+		// environment for Read to drop them, so the next plan sends them.
+		// aws_role_arn has its own mark, for an update that carries it.
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, []byte("true"))...)
+		if patchReq.AwsRoleArn != nil {
+			resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, []byte("true"))...)
+		}
+	}
+	if !vanityDomainsOff && !refused.HasError() {
+		setVanityDomain()
 	}
 
 	// An unset php_version stays null rather than recording the platform's
