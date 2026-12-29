@@ -1452,25 +1452,36 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.AddError("Error updating environment", err.Error())
 		return
 	}
-	// Laravel Cloud has the update, whatever fails below. A refresh would not
-	// read these settings back, so record them now: state would keep the former
-	// value, and configuring that one again would plan nothing. The API reports
-	// the AWS role and the attachments, but they are read back only once state
-	// has them.
-	state.NightwatchToken, state.NightwatchTokenWOVersion = plan.NightwatchToken, plan.NightwatchTokenWOVersion
-	state.HTTPBasicAuthPassword = plan.HTTPBasicAuthPassword
-	state.HTTPBasicAuthPasswordWOVersion = plan.HTTPBasicAuthPasswordWOVersion
-	state.PHPVersion = plan.PHPVersion
-	state.AwsRoleArn = plan.AwsRoleArn
-	state.DatabaseID, state.DatabaseSchemaID = plan.DatabaseID, plan.DatabaseSchemaID
-	state.CacheID, state.WebsocketApplicationID = plan.CacheID, plan.WebsocketApplicationID
-	state.FilesystemKeys = plan.FilesystemKeys
-	if !hibernationOff(updated) {
-		state.SleepTimeout = plan.SleepTimeout
+	// Keep plan values in state rather than overwriting from the API
+	// response. The API may not echo back the values we sent (e.g.
+	// php_version returns "" even when we sent "8.4:1"), which would
+	// cause "Provider produced inconsistent result after apply".
+	plan.ID = state.ID
+	plan.ApplicationID = state.ApplicationID
+	plan.CreatedAt = state.CreatedAt
+	plan.Slug = types.StringValue(updated.Attributes.Slug)
+	// Turning the deploy hook on or off creates or drops its URL.
+	setUnknownStringPtrFromAPI(&plan.DeployHookURL, updated.Attributes.DeployHookURL)
+	setUnknownDetailsFromAPI(&plan, updated)
+
+	// Laravel Cloud has the update, whatever fails below, so record it now. A
+	// refresh would not read all of it back: some settings are never reported,
+	// others may be left out of the response, and the AWS role and attachments
+	// are read only once state has them. State would keep the former value, and
+	// configuring that one again would plan nothing. What did not land keeps
+	// its prior value, so the next plan offers it again.
+	landed := plan
+	landed.Running, landed.Status = state.Running, state.Status
+	if turnsVanityDomainsOn {
+		landed.VanityDomain, landed.VanityHostname = state.VanityDomain, state.VanityHostname
 	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	// The rest of the prior state is kept, so the next refresh records what the
-	// API did and the next plan offers the same change again.
+	if hibernationOff(updated) {
+		landed.SleepTimeout, landed.HibernationWakeUpInterval = state.SleepTimeout, state.HibernationWakeUpInterval
+	}
+	if !updated.Attributes.PostDeployCommand.Reported {
+		landed.PostDeployCommand = state.PostDeployCommand
+	}
+	resp.Diagnostics.Append(resp.State.Set(ctx, &landed)...)
 	if updateReq.SleepTimeout != nil && hibernationOff(updated) {
 		resp.Diagnostics.AddAttributeError(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
 		return
@@ -1485,17 +1496,6 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	// Keep plan values in state rather than overwriting from the API
-	// response. The API may not echo back the values we sent (e.g.
-	// php_version returns "" even when we sent "8.4:1"), which would
-	// cause "Provider produced inconsistent result after apply".
-	plan.ID = state.ID
-	plan.ApplicationID = state.ApplicationID
-	plan.CreatedAt = state.CreatedAt
-	plan.Slug = types.StringValue(updated.Attributes.Slug)
-	// Turning the deploy hook on or off creates or drops its URL.
-	setUnknownStringPtrFromAPI(&plan.DeployHookURL, updated.Attributes.DeployHookURL)
-	setUnknownDetailsFromAPI(&plan, updated)
 	// Started after the update, so its deployment has the new settings.
 	if !applyRunning(ctx, r.client, state.ID.ValueString(), &plan, state.Running.ValueBool(), &resp.Diagnostics) {
 		return

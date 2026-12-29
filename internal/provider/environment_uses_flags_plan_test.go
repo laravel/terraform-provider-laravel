@@ -268,9 +268,16 @@ func TestEnvironmentUsesFlagsVanityOnRefusedPlan(t *testing.T) {
 func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
 	const host = "flags-prod." + fakeVanityZone
 	tokenA, tokenB := strings.Repeat("a", 44), strings.Repeat("b", 44)
-	for _, back := range []bool{false, true} {
-		t.Run(fmt.Sprintf("back=%t", back), func(t *testing.T) {
+	for _, tc := range []struct{ back, hidden, noRefresh bool }{
+		{}, {back: true}, {hidden: true}, {back: true, hidden: true}, {noRefresh: true},
+	} {
+		t.Run(fmt.Sprintf("back=%t,hidden=%t,noRefresh=%t", tc.back, tc.hidden, tc.noRefresh), func(t *testing.T) {
 			f, baseURL := newFakeCloud(t)
+			f.hideUsesFlags = tc.hidden
+			starts := 1
+			if tc.noRefresh {
+				starts = 0 // the plan cannot know that the environment was stopped
+			}
 			former := environmentSettingsConfig(baseURL, fmt.Sprintf("  uses_vanity_domain = false\n  nightwatch_token = %q", tokenA))
 			changed := environmentSettingsConfig(baseURL, fmt.Sprintf(`
   uses_vanity_domain = true
@@ -279,7 +286,7 @@ func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
   cache_id           = "cache-1"
   running            = true`, tokenB))
 			next, check := changed, resource.ComposeAggregateTestCheckFunc(
-				environmentStarts(f, 1, func(s client.EnvironmentAttributes) error {
+				environmentStarts(f, starts, func(s client.EnvironmentAttributes) error {
 					if got := ptrValue(s.VanityDomain); got != host {
 						return fmt.Errorf("environment started with vanity domain %q, want %q", got, host)
 					}
@@ -295,7 +302,7 @@ func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
 					return nil
 				},
 			)
-			if back {
+			if tc.back {
 				next, check = former, func(*terraform.State) error {
 					body, err := lastEnvUpdate(f)
 					cache, sent := body["cache_id"]
@@ -307,6 +314,7 @@ func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
 			}
 			resource.Test(t, resource.TestCase{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: tc.noRefresh}},
 				Steps: []resource.TestStep{
 					{Config: former},
 					{
