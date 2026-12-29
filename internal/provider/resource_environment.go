@@ -78,6 +78,7 @@ type EnvironmentResourceModel struct {
 	ServingRoot                          types.String         `tfsdk:"serving_root"`
 	StartCommand                         types.String         `tfsdk:"start_command"`
 	BuildAddons                          types.Set            `tfsdk:"build_addons"`
+	BuildAddonVersions                   types.Map            `tfsdk:"build_addon_versions"`
 	HibernationWakeUpInterval            types.Int64          `tfsdk:"hibernation_wake_up_interval"`
 	NightwatchToken                      types.String         `tfsdk:"nightwatch_token"`
 	NightwatchTokenWO                    types.String         `tfsdk:"nightwatch_token_wo"`
@@ -659,6 +660,14 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 				PlanModifiers: []planmodifier.Set{
 					setplanmodifier.UseStateForUnknown(),
 				},
+			},
+			"build_addon_versions": schema.MapAttribute{
+				ElementType: types.StringType,
+				Optional:    true,
+				Description: "Versions of the build add-ons, by slug, such as {\"valkey-glide\" = \"1.3.0\"}. Only some add-ons " +
+					"have versions to choose from, and each one named here must also be in build_addons. An add-on left out " +
+					"keeps the version it has, or gets the newest when it is added, and Terraform does not track its version. " +
+					"Laravel Cloud checks the versions when the change is applied, not at plan time. Applies on the next deployment.",
 			},
 			"response_headers_frame": schema.StringAttribute{
 				Optional:    true,
@@ -1368,6 +1377,9 @@ func dropUnconfirmedSettings(env *client.EnvironmentData, state *EnvironmentReso
 	}
 	if a.BuildAddons == nil {
 		state.BuildAddons = types.SetNull(types.StringType)
+	}
+	if a.BuildAddonVersions == nil {
+		state.BuildAddonVersions = types.MapNull(types.StringType)
 	}
 	rh := a.NetworkSettings.ResponseHeaders
 	if rh.Frame == nil {

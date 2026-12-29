@@ -1,9 +1,14 @@
 package provider
 
 import (
+	"context"
+	"fmt"
 	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
@@ -76,16 +81,77 @@ func buildAddonsFromAPI(api *[]string) types.Set {
 	return types.SetValueMust(types.StringType, slugs)
 }
 
-// buildAddonsRequest renders the add-ons for the PATCH body. An empty set
-// becomes an empty list, which removes every add-on.
-func buildAddonsRequest(v types.Set) *[]string {
-	slugs := make([]string, 0, len(v.Elements()))
+// buildAddonsRequest renders the add-ons for the PATCH body, each with its
+// version if it has one configured. An empty set becomes an empty list, which
+// removes every add-on.
+func buildAddonsRequest(v types.Set, versions types.Map) *[]client.BuildAddon {
+	configured := versions.Elements()
+	addons := make([]client.BuildAddon, 0, len(v.Elements()))
 	for _, e := range v.Elements() {
 		if slug, ok := e.(types.String); ok {
-			slugs = append(slugs, slug.ValueString())
+			version, _ := configured[slug.ValueString()].(types.String)
+			addons = append(addons, client.BuildAddon{Slug: slug.ValueString(), Version: version.ValueString()})
 		}
 	}
-	return &slugs
+	return &addons
+}
+
+// buildAddonVersionsFromAPI maps the reported versions onto the attribute, for
+// the add-ons that prior has a version for. Like the attachments, a version is
+// followed only once it is configured, so leaving one out never plans to
+// remove it. Null when the API does not report them.
+func buildAddonVersionsFromAPI(api map[string]string, prior types.Map) types.Map {
+	if api == nil || !isSet(prior) {
+		return types.MapNull(types.StringType)
+	}
+	versions := make(map[string]attr.Value, len(prior.Elements()))
+	for slug := range prior.Elements() {
+		if version, ok := api[slug]; ok {
+			versions[slug] = types.StringValue(version)
+		}
+	}
+	return types.MapValueMust(types.StringType, versions)
+}
+
+// buildAddonVersionsDiffer reports whether plan sets a version that current
+// does not have. One that plan leaves out needs no update, since the add-on
+// keeps the version it has.
+func buildAddonVersionsDiffer(plan, current types.Map) bool {
+	have := current.Elements()
+	for slug, version := range plan.Elements() {
+		if !version.Equal(have[slug]) {
+			return true
+		}
+	}
+	return false
+}
+
+// validateBuildAddonVersions refuses a version for an add-on that build_addons
+// does not install, and an empty one, which would be sent as no version. An
+// add-on that is unknown here may still turn out to be the missing one.
+func validateBuildAddonVersions(ctx context.Context, config tfsdk.Config, diags *diag.Diagnostics) {
+	var addons types.Set
+	var versions types.Map
+	diags.Append(config.GetAttribute(ctx, path.Root("build_addons"), &addons)...)
+	diags.Append(config.GetAttribute(ctx, path.Root("build_addon_versions"), &versions)...)
+
+	known := !addons.IsUnknown()
+	for _, e := range addons.Elements() {
+		known = known && !e.IsUnknown()
+	}
+	for slug, version := range versions.Elements() {
+		at := path.Root("build_addon_versions").AtMapKey(slug)
+		if v, ok := version.(types.String); ok && !v.IsUnknown() && v.ValueString() == "" {
+			diags.AddAttributeError(at, "Missing build add-on version",
+				fmt.Sprintf("build_addon_versions has no version for %q. Set one, or remove the entry to keep the "+
+					"version the add-on has.", slug))
+		}
+		if known && !slices.ContainsFunc(addons.Elements(), types.StringValue(slug).Equal) {
+			diags.AddAttributeError(at, "Version of a build add-on that is not installed",
+				fmt.Sprintf("build_addon_versions sets a version for %q, which is not in build_addons. Add it there, "+
+					"or remove its version.", slug))
+		}
+	}
 }
 
 // mapSettingsToState copies the readable settings from an API response.
@@ -97,6 +163,9 @@ func mapSettingsToState(env *client.EnvironmentData, state *EnvironmentResourceM
 	state.HibernationWakeUpInterval = wakeUpIntervalFromAPI(a.HibernationWakeUpInterval, state.HibernationWakeUpInterval)
 	if a.BuildAddons != nil {
 		state.BuildAddons = buildAddonsFromAPI(a.BuildAddons)
+	}
+	if a.BuildAddonVersions != nil {
+		state.BuildAddonVersions = buildAddonVersionsFromAPI(a.BuildAddonVersions, state.BuildAddonVersions)
 	}
 	// The published response schema leaves some of these out (robots_tag and
 	// browser_integrity_check among them). A setting the response does not
@@ -292,8 +361,9 @@ func addSettingsFromStateDiff(req *client.UpdateEnvironmentRequest, plan, state 
 		req.StartCommand = nullableStringRequest(plan.StartCommand)
 		changed = true
 	}
-	if isSet(plan.BuildAddons) && !plan.BuildAddons.Equal(state.BuildAddons) {
-		req.BuildAddons = buildAddonsRequest(plan.BuildAddons)
+	if isSet(plan.BuildAddons) && (!plan.BuildAddons.Equal(state.BuildAddons) ||
+		buildAddonVersionsDiffer(plan.BuildAddonVersions, state.BuildAddonVersions)) {
+		req.BuildAddons = buildAddonsRequest(plan.BuildAddons, plan.BuildAddonVersions)
 		changed = true
 	}
 	if !plan.HibernationWakeUpInterval.Equal(state.HibernationWakeUpInterval) {
@@ -364,8 +434,10 @@ func addSettingsFromCreateDiff(req *client.UpdateEnvironmentRequest, plan Enviro
 		req.StartCommand = nullableStringRequest(plan.StartCommand)
 		changed = true
 	}
-	if isSet(plan.BuildAddons) && !plan.BuildAddons.Equal(buildAddonsFromAPI(env.Attributes.BuildAddons)) {
-		req.BuildAddons = buildAddonsRequest(plan.BuildAddons)
+	if isSet(plan.BuildAddons) && (!plan.BuildAddons.Equal(buildAddonsFromAPI(env.Attributes.BuildAddons)) ||
+		buildAddonVersionsDiffer(plan.BuildAddonVersions,
+			buildAddonVersionsFromAPI(env.Attributes.BuildAddonVersions, plan.BuildAddonVersions))) {
+		req.BuildAddons = buildAddonsRequest(plan.BuildAddons, plan.BuildAddonVersions)
 		changed = true
 	}
 	if isSet(plan.HibernationWakeUpInterval) && !plan.HibernationWakeUpInterval.Equal(wakeUpIntervalFromAPI(env.Attributes.HibernationWakeUpInterval, plan.HibernationWakeUpInterval)) {

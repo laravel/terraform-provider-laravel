@@ -202,8 +202,11 @@ type EnvironmentAttributes struct {
 	StartCommand *string             `json:"start_command"`
 	// BuildAddons is the slugs of the installed build add-ons. Nil when not
 	// reported, which keeps that apart from an environment without any.
-	BuildAddons               *[]string `json:"build_addons,omitempty"`
-	HibernationWakeUpInterval *int64    `json:"hibernation_wake_up_interval"`
+	BuildAddons *[]string `json:"build_addons,omitempty"`
+	// BuildAddonVersions is the version of each installed build add-on that
+	// has versions, by slug. Nil when not reported.
+	BuildAddonVersions        map[string]string `json:"build_addon_versions"`
+	HibernationWakeUpInterval *int64            `json:"hibernation_wake_up_interval"`
 	// Resend is null when Resend is not attached.
 	Resend *EnvironmentResend `json:"resend"`
 	// InternalNetworking says whether other environments on the same
@@ -383,7 +386,7 @@ type UpdateEnvironmentRequest struct {
 	// BuildAddons replaces every add-on; an empty list removes them all. A
 	// pointer so that empty list is sent rather than omitted. Only environment
 	// update takes it.
-	BuildAddons *[]string `json:"build_addons,omitempty"`
+	BuildAddons *[]BuildAddon `json:"build_addons,omitempty"`
 	// HibernationWakeUpInterval null turns the periodic wake-up off.
 	HibernationWakeUpInterval *NullableInt `json:"hibernation_wake_up_interval,omitempty"`
 	// NightwatchToken null disconnects Nightwatch.
@@ -412,6 +415,33 @@ type ServingRequest struct {
 	Mode string `json:"mode"`
 	// Root null resets a static site to serving its top-level directory.
 	Root NullableString `json:"root"`
+}
+
+// BuildAddon is one build add-on of an environment update. The API takes a
+// bare slug, which keeps the version the add-on has, or a slug with a version.
+type BuildAddon struct {
+	Slug    string
+	Version string
+}
+
+type versionedBuildAddon struct {
+	Slug    string `json:"name"`
+	Version string `json:"version"`
+}
+
+func (a BuildAddon) MarshalJSON() ([]byte, error) {
+	if a.Version == "" {
+		return json.Marshal(a.Slug)
+	}
+	return json.Marshal(versionedBuildAddon(a))
+}
+
+func (a *BuildAddon) UnmarshalJSON(b []byte) error {
+	*a = BuildAddon{}
+	if bytes.HasPrefix(b, []byte(`"`)) {
+		return json.Unmarshal(b, &a.Slug)
+	}
+	return json.Unmarshal(b, (*versionedBuildAddon)(a))
 }
 
 // FilesystemKeyAttachment attaches a bucket to an environment through one of
