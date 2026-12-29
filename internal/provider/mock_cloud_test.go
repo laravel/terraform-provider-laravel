@@ -61,6 +61,11 @@ type fakeCloud struct {
 	// and failEnvDeletes for DELETE /environments/{id}.
 	failVanityDomains int
 	failEnvDeletes    int
+	// limitVanityDomains makes the API take one vanity domain per environment
+	// and refuse any request after it, as the real one does for 30 minutes.
+	// vanityDomainsSet holds the environments that had theirs.
+	limitVanityDomains bool
+	vanityDomainsSet   map[string]bool
 	// promoteOnUpdate makes an environment its application's default when an
 	// update to it lands.
 	promoteOnUpdate bool
@@ -100,9 +105,8 @@ type fakeCloud struct {
 	// startRoles is the AWS role each environment start deployed with, since
 	// a deployment keeps the role it starts with.
 	startRoles []string
-	// starts records what each environment start deployed: the environment
-	// as it was, and how many updates had landed by then.
-	starts []fakeStart
+	// starts records the environment as it was at each start of one.
+	starts []client.EnvironmentAttributes
 
 	// Generic JSON:API store used by every resource other than applications
 	// and environments (which have bespoke handlers above). Keyed by
@@ -279,6 +283,7 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 
 	f := &fakeCloud{
 		apps:               map[string]*client.ApplicationData{},
+		vanityDomainsSet:   map[string]bool{},
 		basicAuthPasswords: map[string]string{},
 		repositories:       map[string]bool{},
 		envs:               map[string]*client.EnvironmentData{},
@@ -965,6 +970,10 @@ func (f *fakeCloud) setVanityDomain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, fmt.Errorf("server error"))
 		return
 	}
+	if f.limitVanityDomains && f.vanityDomainsSet[env.ID] {
+		writeError(w, http.StatusTooManyRequests, fmt.Errorf("The vanity domain may only be updated once every 30 minutes."))
+		return
+	}
 	// Like the real API, it refuses while vanity domains are off.
 	if u := env.Attributes.UsesVanityDomain; u != nil && !*u {
 		writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("This environment does not have vanity domains enabled."))
@@ -977,6 +986,7 @@ func (f *fakeCloud) setVanityDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	host := req.Name + "." + fakeVanityZone
 	env.Attributes.VanityDomain = &host
+	f.vanityDomainsSet[env.ID] = true
 	writeJSON(w, http.StatusOK, f.environmentDoc(env))
 }
 

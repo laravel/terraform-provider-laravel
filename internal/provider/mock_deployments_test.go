@@ -127,13 +127,6 @@ func (f *fakeCloud) queuedDeploymentData(id string) map[string]any {
 	return d
 }
 
-// fakeStart is one environment start: the environment it deployed, and how
-// many environment updates had landed before it (a prefix of envUpdates).
-type fakeStart struct {
-	attrs   client.EnvironmentAttributes
-	updates int
-}
-
 // startEnvironment starts a stopped environment the way the API does: it
 // answers with a new deployment, and the environment stays stopped until that
 // deployment succeeds (see finishStartDeployment).
@@ -151,7 +144,7 @@ func (f *fakeCloud) startEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.startRoles = append(f.startRoles, ptrValue(env.Attributes.AwsRoleArn.Value))
-	f.starts = append(f.starts, fakeStart{attrs: env.Attributes, updates: len(f.envUpdates)})
+	f.starts = append(f.starts, env.Attributes)
 	f.seq++
 	id := fmt.Sprintf("deploy-%d", f.seq)
 	attrs := seedDeployment(nil, envID)

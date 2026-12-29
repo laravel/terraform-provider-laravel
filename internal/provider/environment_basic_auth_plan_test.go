@@ -417,7 +417,7 @@ resource "laravel_cloud_deployment" "deploy" {
 							}
 						},
 						Config:      config,
-						ExpectError: regexp.MustCompile(`Could\s+not\s+set\s+up\s+HTTP\s+basic\s+authentication`),
+						ExpectError: bothErrors("Could not apply the environment's settings", takeoverRefusedSummary),
 					},
 					{
 						PreConfig: func() {

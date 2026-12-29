@@ -361,68 +361,63 @@ func TestEnvironmentBuildAddonsNotReportedPlan(t *testing.T) {
 	})
 }
 
-// TestEnvironmentUnsentWriteOnlyPlan covers taking over an environment whose
-// follow-up update then fails. The API never reports nightwatch_token, so
-// unless the provider remembers it was not sent, state claims it and no later
+// TestEnvironmentUnsentSettingsPlan covers state an older version wrote when it
+// took over an environment whose settings were then refused. The API never
+// reports nightwatch_token and php_version, and may leave the robots tag out,
+// so unless the refresh drops what did not arrive, state claims it and no later
 // plan would ever send it. filesystem_keys, sent in the same update, must be
-// sent again too. (A new environment whose update fails is deleted again
-// instead; see TestEnvironmentCreateRollbackPlan.)
-func TestEnvironmentUnsentWriteOnlyPlan(t *testing.T) {
+// sent again too.
+func TestEnvironmentUnsentSettingsPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
-	addr := "laravel_cloud_environment.production"
 	app, config := takeoverConfig(baseURL, fmt.Sprintf(`
-  nightwatch_token = %q
-  filesystem_keys  = [{ key_id = "key-1", disk = "s3" }]
+  nightwatch_token            = %q
+  php_version                 = "8.4:1"
+  response_headers_robots_tag = "noindex, nofollow"
+  filesystem_keys             = [{ key_id = "key-1", disk = "s3" }]
 `, testNightwatchToken))
 
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
-			{Config: app},
+			{ProtoV6ProviderFactories: testAccProtoV6ProviderFactories, Config: app},
+			{ProtoV6ProviderFactories: olderVersion(unsentSettingsKey), Config: config, ExpectNonEmptyPlan: true},
 			{
-				// The environment is taken over; the settings update fails
-				// and is reported as a warning, and the refresh after it
-				// already plans to send the two settings again.
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				PreConfig: func() {
-					f.mu.Lock()
-					defer f.mu.Unlock()
-					f.failEnvUpdates = 1
-				},
-				Config:             config,
-				ExpectNonEmptyPlan: true,
-				Check: func(*terraform.State) error {
-					f.mu.Lock()
-					defer f.mu.Unlock()
-					if len(f.envUpdateBodies) != 0 {
-						return fmt.Errorf("expected the follow-up update to fail, got %v", f.envUpdateBodies)
+					if err := onProduction(f, func(e *client.EnvironmentData) {
+						delete(f.bucketKeys, e.ID)
+						e.Attributes.NetworkSettings.ResponseHeaders.RobotsTag = nil
+						f.envUpdateBodies = nil
+					}); err != nil {
+						t.Error(err)
 					}
-					return nil
 				},
-			},
-			{
-				// The next plan must send both settings.
 				Config: config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
+					plancheck.ExpectResourceAction("laravel_cloud_environment.production", plancheck.ResourceActionUpdate),
 				}},
 				Check: func(*terraform.State) error {
 					body, err := lastEnvUpdate(f)
 					if err != nil {
 						return err
 					}
-					if body["nightwatch_token"] != testNightwatchToken {
-						return fmt.Errorf("nightwatch_token was not resent: %v", body)
+					for name, want := range map[string]string{
+						"nightwatch_token": testNightwatchToken, "php_version": "8.4:1", "response_headers_robots_tag": "noindex, nofollow",
+					} {
+						if body[name] != want {
+							return fmt.Errorf("%s was not sent again: %v", name, body)
+						}
 					}
 					if keys, _ := body["filesystem_keys"].([]any); len(keys) != 1 {
-						return fmt.Errorf("filesystem_keys were not resent: %v", body)
+						return fmt.Errorf("filesystem_keys were not sent again: %v", body)
 					}
 					return nil
 				},
 			},
 			{
-				// Once applied, the marker is gone and nothing is planned.
-				Config:           config,
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				// Once applied, the mark is gone and nothing is planned.
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Config:                   config,
+				ConfigPlanChecks:         planNothing(),
 			},
 		},
 	})

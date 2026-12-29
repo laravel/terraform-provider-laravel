@@ -184,11 +184,6 @@ func refuseVersionOfMissingBuildAddon(ctx context.Context, req resource.ModifyPl
 	}
 }
 
-// setsBuildAddonVersion reports whether an update sets the version of an add-on.
-func setsBuildAddonVersion(req *client.UpdateEnvironmentRequest) bool {
-	return req.BuildAddons != nil && slices.ContainsFunc(*req.BuildAddons, func(a client.BuildAddon) bool { return a.Version != "" })
-}
-
 // mapSettingsToState copies the readable settings from an API response.
 func mapSettingsToState(env *client.EnvironmentData, state *EnvironmentResourceModel) {
 	a := env.Attributes

@@ -277,13 +277,14 @@ resource "laravel_cloud_environment" "production" {
 `
 }
 
-// TestEnvironmentAwsRoleAdoptedFailedUpdatePlan: taking over an environment
-// that already has the configured role sends no role, so when the update
-// after it fails, the role must stay recorded, whether or not the API reports
-// it by the next refresh. Dropping it with the settings that never arrived
-// made removing it from the configuration later send nothing, leaving the
-// role on the environment.
-func TestEnvironmentAwsRoleAdoptedFailedUpdatePlan(t *testing.T) {
+// TestEnvironmentAwsRoleUnsentSettingsPlan covers state an older version wrote
+// when it took over an environment whose settings were then refused. A role the
+// environment had already was not among them, so it must stay recorded, whether
+// or not the API reports it by the next refresh. Dropping it with the settings
+// that never arrived made removing it from the configuration later send
+// nothing, leaving the role on the environment. A role that was among them has
+// its own mark, and is planned again.
+func TestEnvironmentAwsRoleUnsentSettingsPlan(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		reported bool
@@ -301,26 +302,19 @@ func TestEnvironmentAwsRoleAdoptedFailedUpdatePlan(t *testing.T) {
 			_, withoutRole := takeoverConfig(baseURL, token)
 
 			resource.Test(t, resource.TestCase{
-				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 				Steps: []resource.TestStep{
-					{Config: app},
+					{ProtoV6ProviderFactories: testAccProtoV6ProviderFactories, Config: app},
 					{
-						// The default environment already has the role. The
-						// update after taking it over carries only the token,
-						// and fails.
-						PreConfig: func() {
-							setFakeEnvRole(f, "production", ptr(awsRoleA))
-							f.mu.Lock()
-							f.failEnvUpdates = 1
-							f.mu.Unlock()
-						},
-						Config:             withRole,
-						ExpectNonEmptyPlan: true,
+						ProtoV6ProviderFactories: olderVersion(unsentSettingsKey),
+						PreConfig:                func() { setFakeEnvRole(f, "production", ptr(awsRoleA)) },
+						Config:                   withRole,
+						ExpectNonEmptyPlan:       true,
 						ConfigStateChecks: []statecheck.StateCheck{
 							statecheck.ExpectKnownValue("laravel_cloud_environment.production", tfjsonpath.New("aws_role_arn"), knownvalue.StringExact(awsRoleA)),
 						},
 					},
 					{
+						ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 						PreConfig: func() {
 							f.mu.Lock()
 							f.byoiam = tc.reported
@@ -333,6 +327,29 @@ func TestEnvironmentAwsRoleAdoptedFailedUpdatePlan(t *testing.T) {
 			})
 		})
 	}
+
+	t.Run("role not sent", func(t *testing.T) {
+		f, baseURL := newFakeCloud(t)
+		f.byoiam = true
+		app, withRole := takeoverConfig(baseURL, fmt.Sprintf("  aws_role_arn = %q\n", awsRoleA))
+		resource.Test(t, resource.TestCase{
+			Steps: []resource.TestStep{
+				{ProtoV6ProviderFactories: testAccProtoV6ProviderFactories, Config: app},
+				{ProtoV6ProviderFactories: olderVersion(unsentSettingsKey, unsentAwsRoleKey), Config: withRole},
+				{
+					ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+					PreConfig: func() {
+						f.mu.Lock()
+						f.byoiam = false
+						f.mu.Unlock()
+					},
+					Config:             withRole,
+					PlanOnly:           true,
+					ExpectNonEmptyPlan: true,
+				},
+			},
+		})
+	})
 }
 
 // TestEnvironmentAwsRoleStartAfterFailedUpdatePlan: starting an environment
@@ -342,7 +359,6 @@ func TestEnvironmentAwsRoleAdoptedFailedUpdatePlan(t *testing.T) {
 func TestEnvironmentAwsRoleStartAfterFailedUpdatePlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	f.byoiam = true
-	const addr = "laravel_cloud_environment.production"
 	app, production := takeoverConfig(baseURL, fmt.Sprintf("  running      = true\n  aws_role_arn = %q\n", awsRoleB))
 	started := func(want ...string) resource.TestCheckFunc {
 		return func(*terraform.State) error {
@@ -371,15 +387,16 @@ func TestEnvironmentAwsRoleStartAfterFailedUpdatePlan(t *testing.T) {
 					}
 					f.failEnvUpdates = 1
 				},
-				Config:             production,
-				ExpectNonEmptyPlan: true,
-				Check:              started(),
+				Config:      production,
+				ExpectError: regexp.MustCompile(takeoverRefusedSummary),
 			},
 			{
+				PreConfig: func() {
+					if err := started()(nil); err != nil {
+						t.Error(err)
+					}
+				},
 				Config: production,
-				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-					plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
-				}},
 				Check: resource.ComposeAggregateTestCheckFunc(
 					started(awsRoleB),
 					envRoleIs(f, "production", awsRoleB),
