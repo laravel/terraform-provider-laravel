@@ -12,20 +12,20 @@ import (
 
 var requireActions = []tfversion.TerraformVersionCheck{tfversion.SkipBelow(tfversion.Version1_14_0)}
 
-// deployActionConfig deploys once when what it lists as input changes, as the
-// example in the documentation does.
-func deployActionConfig(baseURL, name, branch, node, feature string) string {
+// deployActionConfig deploys once after any change to the environment or its
+// variables, as the example in the documentation does.
+func deployActionConfig(baseURL, region, branch, node, feature string) string {
 	return providerCfg(baseURL) + fmt.Sprintf(`
 resource "laravel_cloud_application" "app" {
   name                         = "deploy-app"
   repository                   = "laravel/laravel"
-  region                       = "us-east-2"
+  region                       = %q
   source_control_provider_type = "github"
 }
 
 resource "laravel_cloud_environment" "env" {
   application_id = laravel_cloud_application.app.id
-  name           = %q
+  name           = "staging"
   branch         = %q
   node_version   = %q
 }
@@ -36,16 +36,14 @@ resource "laravel_cloud_environment_variables" "env" {
 }
 
 resource "terraform_data" "deploy" {
-  input = [
-    laravel_cloud_environment.env.id,
-    laravel_cloud_environment.env.branch,
-    laravel_cloud_environment.env.node_version,
-    laravel_cloud_environment_variables.env.variables,
-  ]
-
   lifecycle {
+    replace_triggered_by = [
+      laravel_cloud_environment.env,
+      laravel_cloud_environment_variables.env,
+    ]
+
     action_trigger {
-      events  = [after_create, after_update]
+      events  = [after_create]
       actions = [action.laravel_cloud_deploy.env]
     }
   }
@@ -56,7 +54,7 @@ action "laravel_cloud_deploy" "env" {
     environment_id = laravel_cloud_environment.env.id
   }
 }
-`, name, branch, node, feature)
+`, region, branch, node, feature)
 }
 
 // deployRequestsAre checks how many deployments were requested, and that the
@@ -95,24 +93,33 @@ func TestDeployActionPlan(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		TerraformVersionChecks:   requireActions,
 		Steps: []resource.TestStep{
-			{Config: deployActionConfig(baseURL, "staging", "main", "20", "off"), Check: deployRequestsAre(f, 1, "main", "20", "off")},
+			{Config: deployActionConfig(baseURL, "us-east-2", "main", "20", "off"), Check: deployRequestsAre(f, 1, "main", "20", "off")},
 			{
-				Config:           deployActionConfig(baseURL, "staging", "main", "20", "off"),
+				Config:           deployActionConfig(baseURL, "us-east-2", "main", "20", "off"),
 				ConfigPlanChecks: planNothing(),
 				Check:            deployRequestsAre(f, 1, "main", "20", "off"),
 			},
-			{Config: deployActionConfig(baseURL, "staging", "main", "22", "on"), Check: deployRequestsAre(f, 2, "main", "22", "on")},
-			{Config: deployActionConfig(baseURL, "staging", "next", "22", "on"), Check: deployRequestsAre(f, 3, "next", "22", "on")},
+			{Config: deployActionConfig(baseURL, "us-east-2", "main", "22", "on"), Check: deployRequestsAre(f, 2, "main", "22", "on")},
+			{Config: deployActionConfig(baseURL, "us-east-2", "next", "22", "on"), Check: deployRequestsAre(f, 3, "next", "22", "on")},
 			{
-				// A new environment with the same settings.
-				Taint:  []string{"laravel_cloud_environment.env"},
-				Config: deployActionConfig(baseURL, "staging", "next", "22", "on"),
+				// A variable changed outside Terraform is set back.
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					for _, vars := range f.vars {
+						if _, ok := vars["FEATURE"]; ok {
+							vars["FEATURE"] = "changed outside"
+						}
+					}
+				},
+				Config: deployActionConfig(baseURL, "us-east-2", "next", "22", "on"),
 				Check:  deployRequestsAre(f, 4, "next", "22", "on"),
 			},
 			{
-				// Not listed as input.
-				Config: deployActionConfig(baseURL, "renamed", "next", "22", "on"),
-				Check:  deployRequestsAre(f, 4, "next", "22", "on"),
+				// The application and everything in it is replaced, with the same
+				// settings.
+				Config: deployActionConfig(baseURL, "eu-west-1", "next", "22", "on"),
+				Check:  deployRequestsAre(f, 5, "next", "22", "on"),
 			},
 		},
 	})
@@ -128,7 +135,7 @@ func TestDeployActionQueuedPlan(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		TerraformVersionChecks:   requireActions,
 		Steps: []resource.TestStep{{
-			Config: deployActionConfig(baseURL, "staging", "main", "20", "off"),
+			Config: deployActionConfig(baseURL, "us-east-2", "main", "20", "off"),
 			Check: resource.ComposeAggregateTestCheckFunc(
 				deployRequestsAre(f, 1, "main", "20", "off"),
 				func(*terraform.State) error {
@@ -153,11 +160,11 @@ func TestDeployActionRefusedPlan(t *testing.T) {
 	for _, onCreate := range []bool{true, false} {
 		t.Run(fmt.Sprintf("onCreate=%t", onCreate), func(t *testing.T) {
 			f, baseURL := newFakeCloud(t)
-			config := deployActionConfig(baseURL, "staging", "main", "20", "on")
+			config := deployActionConfig(baseURL, "us-east-2", "main", "20", "on")
 			var steps []resource.TestStep
 			requests := 1
 			if !onCreate {
-				steps = append(steps, resource.TestStep{Config: deployActionConfig(baseURL, "staging", "main", "20", "off")})
+				steps = append(steps, resource.TestStep{Config: deployActionConfig(baseURL, "us-east-2", "main", "20", "off")})
 				requests = 2
 			}
 			steps = append(steps,
