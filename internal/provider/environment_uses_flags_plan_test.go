@@ -264,7 +264,7 @@ func TestEnvironmentUsesFlagsVanityOnRefusedPlan(t *testing.T) {
 // domains on and Laravel Cloud then refuses the vanity domain, the settings
 // did land. The apply fails without starting the environment, and the next
 // plan offers only what is left, or the former settings if those are
-// configured again, even one the API never reports.
+// configured again, even one that a refresh would not read back.
 func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
 	const host = "flags-prod." + fakeVanityZone
 	tokenA, tokenB := strings.Repeat("a", 44), strings.Repeat("b", 44)
@@ -276,6 +276,7 @@ func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
   uses_vanity_domain = true
   vanity_domain      = "flags-prod"
   nightwatch_token   = %q
+  cache_id           = "cache-1"
   running            = true`, tokenB))
 			next, check := changed, resource.ComposeAggregateTestCheckFunc(
 				environmentStarts(f, 1, func(s client.EnvironmentAttributes) error {
@@ -297,8 +298,9 @@ func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
 			if back {
 				next, check = former, func(*terraform.State) error {
 					body, err := lastEnvUpdate(f)
-					if err == nil && (body["nightwatch_token"] != tokenA || body["uses_vanity_domain"] != false) {
-						err = fmt.Errorf("sent %v, want the former token and uses_vanity_domain = false", body)
+					cache, sent := body["cache_id"]
+					if err == nil && (body["nightwatch_token"] != tokenA || body["uses_vanity_domain"] != false || !sent || cache != nil) {
+						err = fmt.Errorf("sent %v, want the former token, uses_vanity_domain = false and no cache", body)
 					}
 					return err
 				}

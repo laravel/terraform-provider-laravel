@@ -1452,13 +1452,19 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.AddError("Error updating environment", err.Error())
 		return
 	}
-	// Laravel Cloud has the update, whatever fails below. No refresh can read
-	// these settings back, so record them now: state would keep the former
-	// value, and configuring that one again would plan nothing.
+	// Laravel Cloud has the update, whatever fails below. A refresh would not
+	// read these settings back, so record them now: state would keep the former
+	// value, and configuring that one again would plan nothing. The API reports
+	// the AWS role and the attachments, but they are read back only once state
+	// has them.
 	state.NightwatchToken, state.NightwatchTokenWOVersion = plan.NightwatchToken, plan.NightwatchTokenWOVersion
 	state.HTTPBasicAuthPassword = plan.HTTPBasicAuthPassword
 	state.HTTPBasicAuthPasswordWOVersion = plan.HTTPBasicAuthPasswordWOVersion
 	state.PHPVersion = plan.PHPVersion
+	state.AwsRoleArn = plan.AwsRoleArn
+	state.DatabaseID, state.DatabaseSchemaID = plan.DatabaseID, plan.DatabaseSchemaID
+	state.CacheID, state.WebsocketApplicationID = plan.CacheID, plan.WebsocketApplicationID
+	state.FilesystemKeys = plan.FilesystemKeys
 	if !hibernationOff(updated) {
 		state.SleepTimeout = plan.SleepTimeout
 	}
