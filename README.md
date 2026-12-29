@@ -2,13 +2,12 @@
 
 Manage [Laravel Cloud](https://cloud.laravel.com) infrastructure as code.
 
-> [!IMPORTANT]
-> The Terraform Registry hasn't picked up our releases since 1.12.0, and we've
-> asked HashiCorp to fix it. Until then, install the provider from the
-> [OpenTofu Registry](https://search.opentofu.org/provider/laravel/laravel),
-> which has every release. It works with Terraform too and checks the same
-> signing key. If your configuration uses `laravel/laravel`, see
-> [Moving from the Terraform Registry](#moving-from-the-terraform-registry).
+> [!NOTE]
+> The provider is available on two registries, and Terraform can install it from
+> either. These instructions use the
+> [OpenTofu Registry](https://search.opentofu.org/provider/laravel/laravel). The
+> [Terraform Registry](https://registry.terraform.io/providers/laravel/laravel)
+> has it too, but a few past releases, such as 1.13.1, are missing there.
 
 > [!WARNING]
 > This provider is in beta and may change between releases.
@@ -38,7 +37,9 @@ provider "laravel" {
 ```
 
 The full source address makes Terraform install the provider from the OpenTofu
-Registry. OpenTofu installs it from there with or without the host.
+Registry. OpenTofu installs it from there with or without the host. To install it
+from the Terraform Registry instead, use `laravel/laravel`. Use the same address
+in all your modules, because Terraform treats the two as different providers.
 
 Then run:
 
@@ -50,8 +51,9 @@ terraform plan
 
 ### Moving from the Terraform Registry
 
-A configuration with `source = "laravel/laravel"` installs the provider from the
-Terraform Registry, which stops at 1.12.0. To move it to the OpenTofu Registry:
+In Terraform, a configuration with `source = "laravel/laravel"` installs the
+provider from the Terraform Registry. You can keep it that way. To move it to the
+OpenTofu Registry:
 
 1. Change the source to `registry.opentofu.org/laravel/laravel` in your root
    module and in every module that declares the provider in its
