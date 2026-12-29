@@ -136,6 +136,14 @@ token instead of guessing which organization to manage.
 | `laravel_cloud_websocket_server` | WebSocket server |
 | `laravel_cloud_websocket_application` | WebSocket application |
 
+## Actions
+
+Actions need Terraform 1.14 or later.
+
+| Action | Description |
+|---|---|
+| `laravel_cloud_deploy` | Deploy an environment |
+
 ## Data sources
 
 | Data source | Description |

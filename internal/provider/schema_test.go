@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 )
@@ -83,6 +84,28 @@ func TestDataSourceSchemasValid(t *testing.T) {
 			if reservedDataSourceNames[name] {
 				t.Errorf("%s: attribute %q is a reserved Terraform name", meta.TypeName, name)
 			}
+		}
+	}
+}
+
+// TestActionSchemasValid does the same for actions.
+func TestActionSchemasValid(t *testing.T) {
+	ctx := context.Background()
+	p := New("test")().(*LaravelCloudProvider)
+
+	for _, newAction := range p.Actions(ctx) {
+		a := newAction()
+
+		var meta action.MetadataResponse
+		a.Metadata(ctx, action.MetadataRequest{ProviderTypeName: "laravel"}, &meta)
+
+		var resp action.SchemaResponse
+		a.Schema(ctx, action.SchemaRequest{}, &resp)
+		if resp.Diagnostics.HasError() {
+			t.Errorf("%s: schema has errors: %v", meta.TypeName, resp.Diagnostics.Errors())
+		}
+		if diags := resp.Schema.ValidateImplementation(ctx); diags.HasError() {
+			t.Errorf("%s: schema is not valid: %v", meta.TypeName, diags.Errors())
 		}
 	}
 }

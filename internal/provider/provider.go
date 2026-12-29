@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework/action"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
@@ -18,7 +19,10 @@ import (
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
-var _ provider.Provider = &LaravelCloudProvider{}
+var (
+	_ provider.Provider            = &LaravelCloudProvider{}
+	_ provider.ProviderWithActions = &LaravelCloudProvider{}
+)
 
 type LaravelCloudProvider struct {
 	version string
@@ -204,6 +208,7 @@ func (p *LaravelCloudProvider) Configure(ctx context.Context, req provider.Confi
 	c := client.NewClient(token, opts...)
 	resp.DataSourceData = c
 	resp.ResourceData = c
+	resp.ActionData = c
 }
 
 func (p *LaravelCloudProvider) Resources(_ context.Context) []func() resource.Resource {
@@ -237,6 +242,12 @@ func (p *LaravelCloudProvider) Resources(_ context.Context) []func() resource.Re
 		NewDNSRecordResource,
 		NewOrganizationSubdomainResource,
 		NewWebhookEndpointResource,
+	}
+}
+
+func (p *LaravelCloudProvider) Actions(_ context.Context) []func() action.Action {
+	return []func() action.Action{
+		NewDeployAction,
 	}
 }
 

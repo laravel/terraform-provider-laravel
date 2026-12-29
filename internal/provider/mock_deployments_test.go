@@ -45,6 +45,18 @@ func seedDeployment(_ map[string]any, _ string) map[string]any {
 func queueDeploymentCreate(f *fakeCloud, create http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
+		if env, ok := f.envs[r.PathValue("eid")]; ok {
+			seen := *env
+			vars := f.resolvedVariables(env.ID)
+			seen.Attributes.EnvironmentVariables = &vars
+			f.deployRequests = append(f.deployRequests, seen)
+		}
+		if f.refuseDeployments > 0 {
+			f.refuseDeployments--
+			f.mu.Unlock()
+			writeError(w, http.StatusUnprocessableEntity, fmt.Errorf("You cannot deploy this environment."))
+			return
+		}
 		if f.queueDeployments == 0 {
 			f.mu.Unlock()
 			create(w, r)
