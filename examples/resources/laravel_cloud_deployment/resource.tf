@@ -12,8 +12,8 @@ resource "laravel_cloud_environment" "example" {
   php_version    = "8.4:1"
 }
 
-# Creating this resource deploys the environment's branch and waits for the
-# deployment to finish. Replace it, for example with
+# Creating this resource deploys the environment's branch, without waiting for
+# the deployment to finish. Replace it, for example with
 # terraform apply -replace=laravel_cloud_deployment.example, to deploy again.
 resource "laravel_cloud_deployment" "example" {
   environment_id = laravel_cloud_environment.example.id
