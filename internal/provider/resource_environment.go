@@ -1378,39 +1378,39 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	// Laravel Cloud refuses to set the vanity domain while vanity domains are
-	// off. When this update turns them on and changes the vanity domain, as
-	// when it puts both back after someone turned vanity domains off in the
-	// dashboard, turning them on goes first. If a later step fails, the next
-	// refresh reads uses_vanity_domain back, so state catches up.
-	if !plan.VanityDomain.Equal(state.VanityDomain) && plan.UsesVanityDomain.ValueBool() &&
-		!state.UsesVanityDomain.ValueBool() {
-		on := true
-		if _, err := updateEnvironmentWhenReady(ctx, r.client, state.ID.ValueString(),
-			client.UpdateEnvironmentRequest{UsesVanityDomain: &on}); err != nil {
-			resp.Diagnostics.AddError("Error turning vanity domains on", err.Error())
-			return
-		}
-		// Sent already, so the update below does not send it again.
-		state.UsesVanityDomain = types.BoolValue(true)
-	}
-
 	// The vanity domain has its own PUT route and is not part of the
 	// environment update body.
-	// On update the resource is already in state, so Terraform keeps the prior
-	// state when this errors and nothing is orphaned -- a failure here is fatal.
-	if !plan.VanityDomain.Equal(state.VanityDomain) {
+	// On update the resource is already in state, so nothing is orphaned when
+	// this errors -- a failure here is fatal.
+	setVanityDomain := func() bool {
+		if plan.VanityDomain.Equal(state.VanityDomain) {
+			return true
+		}
 		updated, err := applyVanityDomain(ctx, r.client, state.ID.ValueString(), plan.VanityDomain)
 		if err != nil {
 			resp.Diagnostics.AddError("Error setting vanity domain", err.Error())
-			return
+			return false
 		}
 		if updated != nil {
 			setVanityFromAPI(&plan, updated)
+			// Laravel Cloud takes one only once every 30 minutes, so record it
+			// now: if a later step fails, it must not be sent again.
+			state.VanityDomain, state.VanityHostname = plan.VanityDomain, plan.VanityHostname
+			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 		}
+		return true
 	}
-	// Only a vanity domain change leaves the hostname unknown, and it was
-	// resolved above; this covers an update that sent nothing.
+	// Laravel Cloud refuses it while vanity domains are off, so it goes before
+	// an update that turns them off, but after one that turns them on. They
+	// are not turned on ahead of the other settings: if one of those is
+	// refused, such as HTTP basic authentication, the environment must not
+	// become reachable without it.
+	turnsVanityDomainsOn := plan.UsesVanityDomain.ValueBool() && !state.UsesVanityDomain.ValueBool()
+	if !turnsVanityDomainsOn && !setVanityDomain() {
+		return
+	}
+	// Only a vanity domain change leaves the hostname unknown, and setting it
+	// resolves it; this covers an update that sent nothing.
 	if plan.VanityHostname.IsUnknown() {
 		plan.VanityHostname = state.VanityHostname
 	}
@@ -1456,30 +1456,6 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		resp.Diagnostics.AddError("Error updating environment", err.Error())
 		return
 	}
-	// Laravel Cloud has the update, whatever fails below. No refresh can read
-	// these settings back, so record them now: state would keep the former
-	// value, and configuring that one again would plan nothing.
-	state.NightwatchToken, state.NightwatchTokenWOVersion = plan.NightwatchToken, plan.NightwatchTokenWOVersion
-	state.HTTPBasicAuthPassword = plan.HTTPBasicAuthPassword
-	state.HTTPBasicAuthPasswordWOVersion = plan.HTTPBasicAuthPasswordWOVersion
-	state.PHPVersion = plan.PHPVersion
-	if !hibernationOff(updated) {
-		state.SleepTimeout = plan.SleepTimeout
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	// The rest of the prior state is kept, so the next refresh records what the
-	// API did and the next plan offers the same change again.
-	if updateReq.SleepTimeout != nil && hibernationOff(updated) {
-		resp.Diagnostics.AddAttributeError(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
-		return
-	}
-	if updateReq.PostDeployCommand != nil && !updated.Attributes.PostDeployCommand.Reported {
-		resp.Diagnostics.AddAttributeError(path.Root("post_deploy_command"), postDeployIgnoredSummary, postDeployIgnoredDetail)
-		return
-	}
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, nil)...)
-	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, nil)...)
-
 	// Keep plan values in state rather than overwriting from the API
 	// response. The API may not echo back the values we sent (e.g.
 	// php_version returns "" even when we sent "8.4:1"), which would
@@ -1491,6 +1467,37 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 	// Turning the deploy hook on or off creates or drops its URL.
 	setUnknownStringPtrFromAPI(&plan.DeployHookURL, updated.Attributes.DeployHookURL)
 	setUnknownDetailsFromAPI(&plan, updated)
+
+	// Laravel Cloud has the update, whatever fails below, so record it now. A
+	// refresh would not read all of it back: some settings are never reported,
+	// others may be left out of the response, and the AWS role and attachments
+	// are read only once state has them. State would keep the former value, and
+	// configuring that one again would plan nothing. What did not take effect
+	// is recorded as it is, so the next plan offers it again.
+	landed := plan
+	landed.Running, landed.Status = state.Running, state.Status
+	landed.VanityDomain, landed.VanityHostname = state.VanityDomain, state.VanityHostname
+	if hibernationOff(updated) {
+		landed.SleepTimeout = types.Int64Null()
+	}
+	landed.HibernationWakeUpInterval = wakeUpIntervalFromAPI(updated.Attributes.HibernationWakeUpInterval, plan.HibernationWakeUpInterval)
+	landed.PostDeployCommand = types.StringPointerValue(updated.Attributes.PostDeployCommand.Value)
+	state = landed
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	if updateReq.SleepTimeout != nil && hibernationOff(updated) {
+		resp.Diagnostics.AddAttributeError(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
+		return
+	}
+	if updateReq.PostDeployCommand != nil && !updated.Attributes.PostDeployCommand.Reported {
+		resp.Diagnostics.AddAttributeError(path.Root("post_deploy_command"), postDeployIgnoredSummary, postDeployIgnoredDetail)
+		return
+	}
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, nil)...)
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, nil)...)
+	if turnsVanityDomainsOn && !setVanityDomain() {
+		return
+	}
+
 	// Started after the update, so its deployment has the new settings.
 	if !applyRunning(ctx, r.client, state.ID.ValueString(), &plan, state.Running.ValueBool(), &resp.Diagnostics) {
 		return
