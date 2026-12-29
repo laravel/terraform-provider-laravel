@@ -78,6 +78,7 @@ type EnvironmentResourceModel struct {
 	ServingRoot                          types.String         `tfsdk:"serving_root"`
 	StartCommand                         types.String         `tfsdk:"start_command"`
 	BuildAddons                          types.Set            `tfsdk:"build_addons"`
+	BuildAddonVersions                   types.Map            `tfsdk:"build_addon_versions"`
 	HibernationWakeUpInterval            types.Int64          `tfsdk:"hibernation_wake_up_interval"`
 	NightwatchToken                      types.String         `tfsdk:"nightwatch_token"`
 	NightwatchTokenWO                    types.String         `tfsdk:"nightwatch_token_wo"`
@@ -660,6 +661,14 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 					setplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"build_addon_versions": schema.MapAttribute{
+				ElementType: types.StringType,
+				Optional:    true,
+				Description: "Versions of the build add-ons, by slug, such as {\"valkey-glide\" = \"1.3.0\"}. Only some add-ons " +
+					"have versions to choose from, and each one named here must also be in build_addons. An add-on left out " +
+					"keeps the version it has, or gets the newest when it is added, and Terraform does not track its version. " +
+					"Laravel Cloud checks the versions when the change is applied, not at plan time. Applies on the next deployment.",
+			},
 			"response_headers_frame": schema.StringAttribute{
 				Optional:    true,
 				Computed:    true,
@@ -1037,6 +1046,16 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 					"password and uses_http_basic_auth to take it over as it is.", wantName, err))
 			return
 		}
+		// The same goes for the version of a build add-on: a deployment in this
+		// apply would build the environment with another one.
+		if err != nil && adopted && setsBuildAddonVersion(patchReq) {
+			resp.Diagnostics.AddError("Could not set the versions of the build add-ons",
+				fmt.Sprintf("Terraform was taking over the application's default environment %q, but updating its "+
+					"settings failed, so its build add-ons may not have the configured versions: %s. The environment was "+
+					"kept, and nothing that depends on it was applied. Run 'terraform apply' again to retry, or correct "+
+					"build_addon_versions first if a version was refused.", wantName, err))
+			return
+		}
 		if err != nil {
 			settingsUnsent = true
 			// PATCH failed (e.g. dev server returns HTML). On an adopted
@@ -1368,6 +1387,9 @@ func dropUnconfirmedSettings(env *client.EnvironmentData, state *EnvironmentReso
 	}
 	if a.BuildAddons == nil {
 		state.BuildAddons = types.SetNull(types.StringType)
+	}
+	if a.BuildAddonVersions == nil {
+		state.BuildAddonVersions = types.MapNull(types.StringType)
 	}
 	rh := a.NetworkSettings.ResponseHeaders
 	if rh.Frame == nil {
@@ -1783,8 +1805,11 @@ func buildEnvironmentUpdateFromStateDiff(plan, state EnvironmentResourceModel) *
 	return &req
 }
 
-// ModifyPlan rejects a plan that sets both database_id and its deprecated
-// alias database_schema_id. Validation already rejects both in config, so this
+// ModifyPlan resolves the values that follow from others, and refuses a plan
+// that cannot be applied.
+//
+// One of those sets both database_id and its deprecated alias
+// database_schema_id. Validation already rejects both in config, so this
 // only fires when lifecycle.ignore_changes on database_schema_id carries the
 // old value into the plan next to database_id. Accepting that would store
 // both, and removing database_id later would fall back to the stale alias and
@@ -1822,6 +1847,7 @@ func (r *EnvironmentResource) ModifyPlan(ctx context.Context, req resource.Modif
 			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("deploy_hook_url"), stateHookURL)...)
 		}
 		modifyRunningPlan(ctx, req, resp)
+		refuseVersionOfMissingBuildAddon(ctx, req, &resp.Diagnostics)
 		r.refuseDefaultEnvironmentReplacement(ctx, req, resp)
 	}
 

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +11,12 @@ import (
 
 	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
+
+// fakeBuildAddons is the build add-ons on offer, each with its versions from
+// oldest to newest. The last one is made up, for a second one with versions.
+var fakeBuildAddons = map[string][]string{
+	"ffmpeg": nil, "imagemagick": nil, "valkey-glide": {"1.2.0", "1.3.0"}, "made-up": {"1", "2"},
+}
 
 // registerEnvironmentExtraRoutes serves the environment sub-resources that are
 // not generic CRUD: secret attachments and the Resend integration.
@@ -210,12 +217,24 @@ func (f *fakeCloud) applyEnvironmentSettings(env *client.EnvironmentData, req cl
 		}
 	}
 	if req.BuildAddons != nil {
-		for _, slug := range *req.BuildAddons {
-			if !slices.Contains([]string{"ffmpeg", "imagemagick"}, slug) {
-				return fmt.Errorf("the selected build add-on %q is invalid", slug)
+		slugs := make([]string, 0, len(*req.BuildAddons))
+		versions := map[string]string{}
+		for _, addon := range *req.BuildAddons {
+			available, ok := fakeBuildAddons[addon.Slug]
+			switch {
+			case !ok:
+				return fmt.Errorf("the selected build add-on %q is invalid", addon.Slug)
+			case len(available) == 0 && addon.Version != "":
+				return fmt.Errorf("the %s build add-on has no versions to choose from", addon.Slug)
+			case addon.Version != "" && !slices.Contains(available, addon.Version):
+				return fmt.Errorf("%s must be one of these versions: %s", addon.Slug, strings.Join(available, ", "))
+			}
+			slugs = append(slugs, addon.Slug)
+			if len(available) > 0 {
+				versions[addon.Slug] = cmp.Or(addon.Version, a.BuildAddonVersions[addon.Slug], available[len(available)-1])
 			}
 		}
-		a.BuildAddons = req.BuildAddons
+		a.BuildAddons, a.BuildAddonVersions = &slugs, versions
 	}
 	rh := &a.NetworkSettings.ResponseHeaders
 	if req.ResponseHeadersFrame != nil {

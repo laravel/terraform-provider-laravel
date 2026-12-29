@@ -327,12 +327,15 @@ func TestEnvironmentBuildAddonsPlan(t *testing.T) {
 }
 
 // TestEnvironmentBuildAddonsNotReportedPlan covers a response without
-// build_addons: a refresh keeps the configured set rather than planning to
-// send it again forever, and an environment that sets none still applies.
+// build_addons and their versions: a refresh keeps the configured ones rather
+// than planning to send them again forever.
 func TestEnvironmentBuildAddonsNotReportedPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	addr := "laravel_cloud_environment.env"
-	config := environmentSettingsConfig(baseURL, `  build_addons = ["ffmpeg"]`)
+	config := environmentSettingsConfig(baseURL, `
+  build_addons         = ["valkey-glide"]
+  build_addon_versions = { "valkey-glide" = "1.2.0" }
+`)
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -343,13 +346,15 @@ func TestEnvironmentBuildAddonsNotReportedPlan(t *testing.T) {
 					f.mu.Lock()
 					defer f.mu.Unlock()
 					for _, env := range f.envs {
-						env.Attributes.BuildAddons = nil
+						env.Attributes.BuildAddons, env.Attributes.BuildAddonVersions = nil, nil
 					}
 				},
 				Config:           config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue(addr, tfjsonpath.New("build_addons"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact("ffmpeg")})),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("build_addons"), knownvalue.SetExact([]knownvalue.Check{knownvalue.StringExact("valkey-glide")})),
+					statecheck.ExpectKnownValue(addr, tfjsonpath.New("build_addon_versions"),
+						knownvalue.MapExact(map[string]knownvalue.Check{"valkey-glide": knownvalue.StringExact("1.2.0")})),
 				},
 			},
 		},

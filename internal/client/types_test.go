@@ -449,3 +449,18 @@ func TestBucketKeysUnmarshal(t *testing.T) {
 		t.Error("a string is neither a list nor an object, want an error")
 	}
 }
+
+// A build add-on is sent as a bare slug, which keeps the version it has, unless
+// a version is chosen for it.
+func TestBuildAddonJSON(t *testing.T) {
+	addons := []BuildAddon{{Slug: "ffmpeg"}, {Slug: "valkey-glide", Version: "1.3.0"}}
+	const want = `["ffmpeg",{"name":"valkey-glide","version":"1.3.0"}]`
+	got, err := json.Marshal(addons)
+	if err != nil || string(got) != want {
+		t.Fatalf("got %s, %v; want %s", got, err, want)
+	}
+	var back []BuildAddon
+	if err := json.Unmarshal(got, &back); err != nil || !slices.Equal(back, addons) {
+		t.Errorf("read back %v, %v; want %v", back, err, addons)
+	}
+}
