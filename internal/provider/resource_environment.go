@@ -1378,39 +1378,35 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	// Laravel Cloud refuses to set the vanity domain while vanity domains are
-	// off. When this update turns them on and changes the vanity domain, as
-	// when it puts both back after someone turned vanity domains off in the
-	// dashboard, turning them on goes first. If a later step fails, the next
-	// refresh reads uses_vanity_domain back, so state catches up.
-	if !plan.VanityDomain.Equal(state.VanityDomain) && plan.UsesVanityDomain.ValueBool() &&
-		!state.UsesVanityDomain.ValueBool() {
-		on := true
-		if _, err := updateEnvironmentWhenReady(ctx, r.client, state.ID.ValueString(),
-			client.UpdateEnvironmentRequest{UsesVanityDomain: &on}); err != nil {
-			resp.Diagnostics.AddError("Error turning vanity domains on", err.Error())
-			return
-		}
-		// Sent already, so the update below does not send it again.
-		state.UsesVanityDomain = types.BoolValue(true)
-	}
-
 	// The vanity domain has its own PUT route and is not part of the
 	// environment update body.
 	// On update the resource is already in state, so Terraform keeps the prior
 	// state when this errors and nothing is orphaned -- a failure here is fatal.
-	if !plan.VanityDomain.Equal(state.VanityDomain) {
+	setVanityDomain := func() bool {
+		if plan.VanityDomain.Equal(state.VanityDomain) {
+			return true
+		}
 		updated, err := applyVanityDomain(ctx, r.client, state.ID.ValueString(), plan.VanityDomain)
 		if err != nil {
 			resp.Diagnostics.AddError("Error setting vanity domain", err.Error())
-			return
+			return false
 		}
 		if updated != nil {
 			setVanityFromAPI(&plan, updated)
 		}
+		return true
 	}
-	// Only a vanity domain change leaves the hostname unknown, and it was
-	// resolved above; this covers an update that sent nothing.
+	// Laravel Cloud refuses it while vanity domains are off, so it goes before
+	// an update that turns them off, but after one that turns them on. They
+	// are not turned on ahead of the other settings: if one of those is
+	// refused, such as HTTP basic authentication, the environment must not
+	// become reachable without it.
+	turnsVanityDomainsOn := plan.UsesVanityDomain.ValueBool() && !state.UsesVanityDomain.ValueBool()
+	if !turnsVanityDomainsOn && !setVanityDomain() {
+		return
+	}
+	// Only a vanity domain change leaves the hostname unknown, and setting it
+	// resolves it; this covers an update that sent nothing.
 	if plan.VanityHostname.IsUnknown() {
 		plan.VanityHostname = state.VanityHostname
 	}
@@ -1479,6 +1475,9 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 	}
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, nil)...)
 	resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, nil)...)
+	if turnsVanityDomainsOn && !setVanityDomain() {
+		return
+	}
 
 	// Keep plan values in state rather than overwriting from the API
 	// response. The API may not echo back the values we sent (e.g.

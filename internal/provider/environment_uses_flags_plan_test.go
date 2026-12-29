@@ -2,6 +2,8 @@ package provider
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -10,6 +12,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+
+	"github.com/laravel/terraform-provider-laravel/internal/client"
 )
 
 const usesFlagsAddr = "laravel_cloud_environment.env"
@@ -210,6 +214,124 @@ func TestEnvironmentUsesFlagsVanityBackOnPlan(t *testing.T) {
 			},
 		},
 	})
+}
+
+// TestEnvironmentUsesFlagsVanityOnRefusedPlan: an update that turns vanity
+// domains on sends them with the other settings. If Laravel Cloud refuses one
+// of those, here HTTP basic authentication, they stay off and the environment
+// does not become reachable without its password.
+func TestEnvironmentUsesFlagsVanityOnRefusedPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	off := environmentSettingsConfig(baseURL, "  uses_vanity_domain = false")
+	on := environmentSettingsConfig(baseURL, `
+  uses_vanity_domain       = true
+  vanity_domain            = "flags-prod"
+  uses_http_basic_auth     = true
+  http_basic_auth_password = "secret-pass"`)
+	const host = "flags-prod." + fakeVanityZone
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: off},
+			{
+				PreConfig:   func() { f.noBasicAuth = true },
+				Config:      on,
+				ExpectError: regexp.MustCompile("Error updating environment"),
+			},
+			{
+				PreConfig: func() {
+					if err := onProduction(f, func(env *client.EnvironmentData) {
+						if *env.Attributes.UsesVanityDomain || ptrValue(env.Attributes.VanityDomain) == host {
+							t.Errorf("after the refused update, vanity domains on = %t and vanity domain %q",
+								*env.Attributes.UsesVanityDomain, ptrValue(env.Attributes.VanityDomain))
+						}
+						f.noBasicAuth = false
+					}); err != nil {
+						t.Error(err)
+					}
+				},
+				Config:            on,
+				Check:             basicAuthIs(f, "secret-pass", 3),
+				ConfigStateChecks: usesFlagsInState(knownvalue.Bool(true), knownvalue.Bool(true)),
+			},
+			{Config: on, Check: resource.TestCheckResourceAttr(usesFlagsAddr, "vanity_hostname", host), ConfigPlanChecks: planNothing()},
+		},
+	})
+}
+
+// TestEnvironmentUsesFlagsVanityRefusedLastPlan: when an update turns vanity
+// domains on and Laravel Cloud then refuses the vanity domain, the settings
+// did land. The apply fails without starting the environment, and the next
+// plan offers only what is left, or the former settings if those are
+// configured again, even one the API never reports.
+func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
+	const host = "flags-prod." + fakeVanityZone
+	tokenA, tokenB := strings.Repeat("a", 44), strings.Repeat("b", 44)
+	for _, back := range []bool{false, true} {
+		t.Run(fmt.Sprintf("back=%t", back), func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			former := environmentSettingsConfig(baseURL, fmt.Sprintf("  uses_vanity_domain = false\n  nightwatch_token = %q", tokenA))
+			changed := environmentSettingsConfig(baseURL, fmt.Sprintf(`
+  uses_vanity_domain = true
+  vanity_domain      = "flags-prod"
+  nightwatch_token   = %q
+  running            = true`, tokenB))
+			next, check := changed, resource.ComposeAggregateTestCheckFunc(
+				environmentStarts(f, 1, func(s client.EnvironmentAttributes) error {
+					if got := ptrValue(s.VanityDomain); got != host {
+						return fmt.Errorf("environment started with vanity domain %q, want %q", got, host)
+					}
+					return nil
+				}),
+				func(*terraform.State) error {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					// One update from the first apply and one from the second.
+					if n := len(f.envUpdateBodies); n != 2 {
+						return fmt.Errorf("%d updates sent, want 2: %v", n, f.envUpdateBodies)
+					}
+					return nil
+				},
+			)
+			if back {
+				next, check = former, func(*terraform.State) error {
+					body, err := lastEnvUpdate(f)
+					if err == nil && (body["nightwatch_token"] != tokenA || body["uses_vanity_domain"] != false) {
+						err = fmt.Errorf("sent %v, want the former token and uses_vanity_domain = false", body)
+					}
+					return err
+				}
+			}
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: former},
+					{
+						PreConfig: func() {
+							f.mu.Lock()
+							defer f.mu.Unlock()
+							stopEnvironment(f, "production")
+							f.failVanityDomains = 1
+						},
+						Config:      changed,
+						ExpectError: regexp.MustCompile("Error setting vanity domain"),
+					},
+					{
+						PreConfig: func() {
+							if err := environmentStarts(f, 0)(nil); err != nil {
+								t.Error(err)
+							}
+						},
+						Config:           next,
+						ConfigPlanChecks: updatesEnvironment(),
+						Check:            check,
+					},
+					{Config: next, ConfigPlanChecks: planNothing()},
+				},
+			})
+		})
+	}
 }
 
 // TestEnvironmentUsesFlagsMatchingNotSentPlan: a new environment has both
