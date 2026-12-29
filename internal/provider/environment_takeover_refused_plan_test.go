@@ -154,6 +154,32 @@ func TestEnvironmentTakeoverRefusedPlan(t *testing.T) {
 			applied: []check{vanityDomainsAre(false), vanityIsSet, postDeployIsSet},
 		},
 		{
+			// The same when the API does not report that they are off.
+			name: "ignored setting with vanity domains off and not reported",
+			settings: `  uses_vanity_domain  = false
+  vanity_domain       = "takeover-prod"
+  post_deploy_command = "php artisan queue:restart"
+`,
+			refuse:  func(f *fakeCloud, _ *client.EnvironmentData) { f.hideUsesFlags = true },
+			allow:   allowPostDeploy,
+			refused: postDeployIgnoredSummary,
+			failed:  []check{vanityDomainsAre(false), vanityIsSet},
+			applied: []check{vanityDomainsAre(false), vanityIsSet, postDeployIsSet},
+		},
+		{
+			// The configuration does not say that they should be off, so the
+			// vanity domain it names would not work.
+			name:     "vanity domain while vanity domains are off",
+			settings: "  vanity_domain = \"takeover-prod\"\n",
+			refuse: func(_ *fakeCloud, e *client.EnvironmentData) {
+				e.Attributes.UsesVanityDomain, e.Attributes.VanityDomain = ptr(false), ptr("takeover-prod."+fakeVanityZone)
+			},
+			allow:   func(_ *fakeCloud, e *client.EnvironmentData) { e.Attributes.UsesVanityDomain = ptr(true) },
+			refused: "Could not set the environment's vanity domain",
+			failed:  []check{vanityDomainsAre(false)},
+			applied: []check{vanityDomainsAre(true), vanityIsSet},
+		},
+		{
 			// Laravel Cloud accepts the update but ignores the setting, as for
 			// any organization without post-deploy commands.
 			name:     "ignored setting",

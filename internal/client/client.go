@@ -517,6 +517,15 @@ func IsVanityDomainLimited(err error) bool {
 		strings.Contains(apiErr.Body, "vanity domain may only be updated once")
 }
 
+// IsVanityDomainsOff returns true if the API refused a vanity domain because
+// vanity domains are off for the environment: `422 {"message": "This
+// environment does not have vanity domains enabled."}`.
+func IsVanityDomainsOff(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity &&
+		strings.Contains(apiErr.Body, "does not have vanity domains enabled")
+}
+
 // IsBucketHasKeys returns true if the API refused to delete a storage bucket
 // because access keys are still attached to it: `422 {"filesystem": ["The
 // bucket has access keys attached and cannot be deleted. Delete all its

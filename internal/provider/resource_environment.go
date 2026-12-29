@@ -947,16 +947,19 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// A configured vanity domain is applied through its own endpoint, and is
 	// sent even if the environment has it already: Laravel Cloud replaces a
 	// generated one when the application is renamed, but not one it was asked
-	// for. It takes one only every 30 minutes. If it refuses the one the
-	// environment has for that reason, that one was asked for already.
+	// for. Two refusals of the one the environment has are fine. Laravel Cloud
+	// takes one only every 30 minutes, so that one was asked for already. And
+	// it takes none while vanity domains are off, which the configuration may
+	// ask for.
 	hasVanityDomain := configuredVanity.Equal(plan.VanityDomain)
+	vanityDomainsOff := isSet(origPlan.UsesVanityDomain) && !origPlan.UsesVanityDomain.ValueBool()
 	setVanityDomain := func() {
 		if !isSet(configuredVanity) {
 			return
 		}
 		updated, err := applyVanityDomain(ctx, r.client, env.ID, configuredVanity)
-		askedForAlready := hasVanityDomain && client.IsVanityDomainLimited(err)
-		if err != nil && !askedForAlready {
+		setAlready := hasVanityDomain && (client.IsVanityDomainLimited(err) || vanityDomainsOff && client.IsVanityDomainsOff(err))
+		if err != nil && !setAlready {
 			refused.AddError("Could not set the environment's vanity domain",
 				"Laravel Cloud refused the vanity domain: "+err.Error()+".")
 		} else if updated != nil {
@@ -964,15 +967,11 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		}
 		plan.VanityDomain = configuredVanity
 	}
-	// Laravel Cloud refuses a vanity domain while vanity domains are off, so
-	// it goes after the settings, which can turn them on, or before them if
-	// they turn them off. Whichever goes second is not sent if the first was
-	// refused: the next apply could not send the vanity domain again for 30
-	// minutes, or at all once they are off. If they are off already and the
-	// environment has the configured one, there is nothing to send.
-	vanityDomainsOff := isSet(origPlan.UsesVanityDomain) && !origPlan.UsesVanityDomain.ValueBool()
-	nothingToSend := hasVanityDomain && reportsBool(env.Attributes.UsesVanityDomain, false)
-	if vanityDomainsOff && !nothingToSend {
+	// So it goes after the settings, which can turn vanity domains on, or
+	// before them if they turn them off. Whichever goes second is not sent if
+	// the first was refused: the next apply could not send the vanity domain
+	// again for 30 minutes, or at all once they are off.
+	if vanityDomainsOff {
 		setVanityDomain()
 	}
 
