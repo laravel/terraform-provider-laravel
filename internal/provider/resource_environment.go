@@ -951,8 +951,8 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		var updated *client.EnvironmentData
 		var err error
 		// It also refuses one while vanity domains are off, so as in Update,
-		// turning them on goes first.
-		if on := true; origPlan.UsesVanityDomain.ValueBool() && reportsBool(env.Attributes.UsesVanityDomain, false) {
+		// turning them on goes first, unless they are reported on already.
+		if on := true; origPlan.UsesVanityDomain.ValueBool() && !reportsBool(env.Attributes.UsesVanityDomain, on) {
 			_, err = updateEnvironmentWhenReady(ctx, r.client, env.ID, client.UpdateEnvironmentRequest{UsesVanityDomain: &on})
 		}
 		if err == nil {

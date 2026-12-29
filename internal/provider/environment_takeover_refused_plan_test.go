@@ -150,36 +150,42 @@ resource "laravel_cloud_deployment" "deploy" {
 
 // TestEnvironmentTakeoverVanityDomainsOffPlan: Laravel Cloud refuses to set
 // the vanity domain while vanity domains are off, so taking over an environment
-// that has them off turns them on first, all in one apply.
+// that has them off turns them on first, all in one apply, whether or not the
+// API reports that they are off.
 func TestEnvironmentTakeoverVanityDomainsOffPlan(t *testing.T) {
-	f, baseURL := newFakeCloud(t)
-	app, production := takeoverConfig(baseURL, "  uses_vanity_domain = true\n  vanity_domain      = \"takeover-prod\"\n")
-	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		Steps: []resource.TestStep{
-			{Config: app},
-			{
-				PreConfig: func() {
-					if err := onProduction(f, func(e *client.EnvironmentData) { e.Attributes.UsesVanityDomain = ptr(false) }); err != nil {
-						t.Error(err)
-					}
-				},
-				Config: production,
-				Check: resource.ComposeAggregateTestCheckFunc(
-					resource.TestCheckResourceAttr("laravel_cloud_environment.production", "vanity_hostname", "takeover-prod."+fakeVanityZone),
-					func(*terraform.State) error {
-						on := false
-						err := onProduction(f, func(e *client.EnvironmentData) { on = reportsBool(e.Attributes.UsesVanityDomain, true) })
-						if err == nil && !on {
-							err = fmt.Errorf("vanity domains are off")
-						}
-						return err
+	for _, hidden := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hidden=%t", hidden), func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			f.hideUsesFlags = hidden
+			app, production := takeoverConfig(baseURL, "  uses_vanity_domain = true\n  vanity_domain      = \"takeover-prod\"\n")
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				Steps: []resource.TestStep{
+					{Config: app},
+					{
+						PreConfig: func() {
+							if err := onProduction(f, func(e *client.EnvironmentData) { e.Attributes.UsesVanityDomain = ptr(false) }); err != nil {
+								t.Error(err)
+							}
+						},
+						Config: production,
+						Check: resource.ComposeAggregateTestCheckFunc(
+							resource.TestCheckResourceAttr("laravel_cloud_environment.production", "vanity_hostname", "takeover-prod."+fakeVanityZone),
+							func(*terraform.State) error {
+								on := false
+								err := onProduction(f, func(e *client.EnvironmentData) { on = reportsBool(e.Attributes.UsesVanityDomain, true) })
+								if err == nil && !on {
+									err = fmt.Errorf("vanity domains are off")
+								}
+								return err
+							},
+						),
 					},
-				),
-			},
-			{Config: production, ConfigPlanChecks: planNothing()},
-		},
-	})
+					{Config: production, ConfigPlanChecks: planNothing()},
+				},
+			})
+		})
+	}
 }
 
 // olderVersion is the provider as older versions left a default environment
