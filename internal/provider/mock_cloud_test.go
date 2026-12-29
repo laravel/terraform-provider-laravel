@@ -187,6 +187,12 @@ type fakeCloud struct {
 	queueDeployments int
 	queued           map[string]*fakeQueuedDeployment
 
+	// refuseDeployments is how many of the next deployment requests the API
+	// refuses. deployRequests records each environment as it was when a
+	// deployment of it was requested, those refused included.
+	refuseDeployments int
+	deployRequests    []client.EnvironmentData
+
 	// throttleReads and throttleWrites make that many of the next GETs, and
 	// of the next writes, answer 429 as Laravel Cloud's rate limiter does.
 	throttleReads, throttleWrites int
