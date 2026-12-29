@@ -243,9 +243,8 @@ func TestEnvironmentCreateRollbackDeleteFailsPlan(t *testing.T) {
 // a default environment, so the rollback must leave it as it is, with its
 // cache still attached, rather than detach the cache and then fail to delete
 // it. It is kept in state, tainted, and nothing is deployed. The next apply
-// takes it over, as it does any existing environment with the same name, so
-// what Laravel Cloud still refuses is then only a warning, and the deployment
-// runs: the error says so.
+// takes it over, which fails too, without deploying it, for as long as Laravel
+// Cloud still refuses part of the configuration.
 func TestEnvironmentCreateRollbackDefaultPlan(t *testing.T) {
 	f, baseURL := newFakeCloud(t)
 	config := providerCfg(baseURL) + `
@@ -313,13 +312,24 @@ resource "laravel_cloud_deployment" "deploy" {
 						t.Errorf("%d deployments, want none", n)
 					}
 				},
-				// The next apply takes the default environment over and only
-				// warns about the post-deploy command, which stays ignored, so
-				// the plan after it still shows it.
-				Config:             config,
-				ExpectNonEmptyPlan: true,
-				Check:              func(*terraform.State) error { return stagingIs(f, 1, 1, nil) },
+				Config:      config,
+				ExpectError: bothErrors(postDeployIgnoredSummary, takeoverRefusedSummary),
 			},
+			{
+				PreConfig: func() {
+					if err := stagingIs(f, 1, 0, nil); err != nil {
+						t.Errorf("after the failed take-over: %v", err)
+					}
+					if err := onEnvironment(f, "staging", func(e *client.EnvironmentData) {
+						e.Attributes.PostDeployCommand.Reported = true
+					}); err != nil {
+						t.Error(err)
+					}
+				},
+				Config: config,
+				Check:  func(*terraform.State) error { return stagingIs(f, 1, 1, nil) },
+			},
+			{Config: config, ConfigPlanChecks: planNothing()},
 		},
 	})
 }

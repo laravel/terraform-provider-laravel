@@ -105,3 +105,22 @@ func TestIsNotFoundUnwrapsWrappedErrors(t *testing.T) {
 		t.Error("IsNotFound matched a non-API error")
 	}
 }
+
+// TestVanityDomainRefusals: each check matches its own refusal only, not the
+// other one or the API's general rate limit.
+func TestVanityDomainRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		err          error
+		limited, off bool
+	}{
+		{fmt.Errorf("setting: %w", &APIError{StatusCode: 429, Body: `{"message":"The vanity domain may only be updated once every 30 minutes."}`}), true, false},
+		{fmt.Errorf("setting: %w", &APIError{StatusCode: 422, Body: `{"message":"This environment does not have vanity domains enabled."}`}), false, true},
+		{&APIError{StatusCode: 429, Body: `{"message":"Too Many Attempts."}`}, false, false},
+		{&APIError{StatusCode: 422, Body: `{"message":"This Laravel Cloud domain is already taken."}`}, false, false},
+		{nil, false, false},
+	} {
+		if limited, off := IsVanityDomainLimited(tc.err), IsVanityDomainsOff(tc.err); limited != tc.limited || off != tc.off {
+			t.Errorf("%v: limited = %t, off = %t, want %t and %t", tc.err, limited, off, tc.limited, tc.off)
+		}
+	}
+}

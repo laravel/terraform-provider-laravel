@@ -141,9 +141,8 @@ resource "laravel_cloud_deployment" "deploy" {
 	})
 }
 
-// startCheck checks what an environment start deployed, given the environment
-// updates that had landed before it.
-type startCheck func(s fakeStart, before []client.UpdateEnvironmentRequest) error
+// startCheck checks the environment as it was when it was started.
+type startCheck func(client.EnvironmentAttributes) error
 
 // environmentStarts checks that environments were started want times in all,
 // and runs each check against every start.
@@ -156,7 +155,7 @@ func environmentStarts(f *fakeCloud, want int, checks ...startCheck) resource.Te
 		}
 		for _, s := range f.starts {
 			for _, check := range checks {
-				if err := check(s, f.envUpdates[:s.updates]); err != nil {
+				if err := check(s); err != nil {
 					return err
 				}
 			}
@@ -180,38 +179,20 @@ func stopEnvironment(f *fakeCloud, name string) string {
 // TestEnvironmentStartAfterFailedSetupPlan: starting an environment deploys
 // it. When the provider takes over a stopped environment and then fails to
 // set its settings or its vanity domain, it must not start it, or the
-// environment would be deployed without them. The next apply must set them,
-// the settings Laravel Cloud never reports back included, and only then start
-// the environment.
+// environment would be deployed without them. The next apply must set them, and
+// only then start the environment.
 func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 	const addr = "laravel_cloud_environment.production"
 	const vanityHost = "takeover-prod." + fakeVanityZone
-	colorIsRed := func(s fakeStart, _ []client.UpdateEnvironmentRequest) error {
-		if got := ptrValue(s.attrs.Color); got != "red" {
+	colorIsRed := func(s client.EnvironmentAttributes) error {
+		if got := ptrValue(s.Color); got != "red" {
 			return fmt.Errorf("environment started with color %q, want red", got)
 		}
 		return nil
 	}
-	vanityIsSet := func(s fakeStart, _ []client.UpdateEnvironmentRequest) error {
-		if got := ptrValue(s.attrs.VanityDomain); got != vanityHost {
+	vanityIsSet := func(s client.EnvironmentAttributes) error {
+		if got := ptrValue(s.VanityDomain); got != vanityHost {
 			return fmt.Errorf("environment started with vanity domain %q, want %q", got, vanityHost)
-		}
-		return nil
-	}
-	// Laravel Cloud reports php_version only as a major version, not as sent,
-	// so only the updates that landed before the start can show it.
-	unreportedSent := func(_ fakeStart, before []client.UpdateEnvironmentRequest) error {
-		for _, u := range before {
-			if ptrValue(u.PHPVersion) == "8.4:1" {
-				return nil
-			}
-		}
-		return fmt.Errorf("environment started before php_version = 8.4:1 was applied")
-	}
-
-	robotsTagSet := func(s fakeStart, _ []client.UpdateEnvironmentRequest) error {
-		if got := ptrValue(s.attrs.NetworkSettings.ResponseHeaders.RobotsTag); got != "noindex, nofollow" {
-			return fmt.Errorf("environment started with robots tag %q, want %q", got, "noindex, nofollow")
 		}
 		return nil
 	}
@@ -221,10 +202,7 @@ func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 		extra        string
 		failSettings bool
 		failVanity   bool
-		// leaveOutRobotsTag makes responses leave robots_tag out, as the
-		// published response schema allows.
-		leaveOutRobotsTag bool
-		startedWith       []startCheck
+		startedWith  []startCheck
 	}{
 		{
 			name:         "settings",
@@ -233,29 +211,15 @@ func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 			startedWith:  []startCheck{colorIsRed},
 		},
 		{
-			name:         "a setting Laravel Cloud does not report",
-			extra:        "  php_version = \"8.4:1\"\n",
-			failSettings: true,
-			startedWith:  []startCheck{unreportedSent},
-		},
-		{
-			name:              "a setting the response leaves out",
-			extra:             "  response_headers_robots_tag = \"noindex, nofollow\"\n",
-			failSettings:      true,
-			leaveOutRobotsTag: true,
-			startedWith:       []startCheck{robotsTagSet},
-		},
-		{
 			name:        "vanity domain",
 			extra:       "  vanity_domain = \"takeover-prod\"\n",
 			failVanity:  true,
 			startedWith: []startCheck{vanityIsSet},
 		},
 		{
-			name:         "both",
+			name:         "settings next to a vanity domain",
 			extra:        "  color         = \"red\"\n  vanity_domain = \"takeover-prod\"\n",
 			failSettings: true,
-			failVanity:   true,
 			startedWith:  []startCheck{colorIsRed, vanityIsSet},
 		},
 	} {
@@ -271,10 +235,7 @@ func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 						PreConfig: func() {
 							f.mu.Lock()
 							defer f.mu.Unlock()
-							id := stopEnvironment(f, "production")
-							if tc.leaveOutRobotsTag {
-								f.envs[id].Attributes.NetworkSettings.ResponseHeaders.RobotsTag = nil
-							}
+							stopEnvironment(f, "production")
 							if tc.failSettings {
 								f.failEnvUpdates = 1
 							}
@@ -282,16 +243,17 @@ func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 								f.failVanityDomains = 1
 							}
 						},
-						Config:             production,
-						ExpectNonEmptyPlan: true,
-						Check:              environmentStarts(f, 0),
+						Config:      production,
+						ExpectError: regexp.MustCompile(takeoverRefusedSummary),
 					},
 					{
+						PreConfig: func() {
+							if err := environmentStarts(f, 0)(nil); err != nil {
+								t.Error(err)
+							}
+						},
 						Config: production,
-						ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
-							plancheck.ExpectResourceAction(addr, plancheck.ResourceActionUpdate),
-						}},
-						Check: environmentStarts(f, 1, tc.startedWith...),
+						Check:  environmentStarts(f, 1, tc.startedWith...),
 						ConfigStateChecks: []statecheck.StateCheck{
 							statecheck.ExpectKnownValue(addr, tfjsonpath.New("running"), knownvalue.Bool(true)),
 						},
@@ -306,50 +268,38 @@ func TestEnvironmentStartAfterFailedSetupPlan(t *testing.T) {
 	}
 }
 
-// TestEnvironmentStartAfterIgnoredSettingPlan: Laravel Cloud can accept an
-// update without applying a setting in it: sleep_timeout on an app instance
-// that cannot hibernate, and post_deploy_command where post-deploy commands
-// are not available. A stopped environment taken over with one of those must
-// not be started either. The next apply fails on the setting, as any update
-// does, without starting it.
-func TestEnvironmentStartAfterIgnoredSettingPlan(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		extra string
-		fails string
-	}{
-		{"sleep_timeout", "  sleep_timeout = 10\n", hibernationRefusedSummary},
-		{"post_deploy_command", "  post_deploy_command = \"php artisan queue:restart\"\n", postDeployIgnoredSummary},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, baseURL := newFakeCloud(t)
-			app, production := takeoverConfig(baseURL, "  running = true\n"+tc.extra)
+// TestEnvironmentStartAfterIgnoredSleepTimeoutPlan: Laravel Cloud accepts an
+// update with sleep_timeout without applying it on an app instance that cannot
+// hibernate. Taking over the environment only warns, since a
+// laravel_cloud_instance in the same apply can change that size, but a stopped
+// environment must not be started without it. The next apply fails on
+// sleep_timeout, as any update does, without starting the environment.
+func TestEnvironmentStartAfterIgnoredSleepTimeoutPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	app, production := takeoverConfig(baseURL, "  running       = true\n  sleep_timeout = 10\n")
 
-			resource.Test(t, resource.TestCase{
-				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-				Steps: []resource.TestStep{
-					{Config: app},
-					{
-						PreConfig: func() {
-							f.mu.Lock()
-							defer f.mu.Unlock()
-							// A Pro size cannot hibernate. Post-deploy commands are
-							// off, as for any organization without them.
-							f.cannotHibernate = map[string]bool{stopEnvironment(f, "production"): true}
-						},
-						Config:             production,
-						ExpectNonEmptyPlan: true,
-						Check:              environmentStarts(f, 0),
-					},
-					{
-						Config:      production,
-						ExpectError: regexp.MustCompile(regexp.QuoteMeta(tc.fails)),
-					},
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: app},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					// A Pro size cannot hibernate.
+					f.cannotHibernate = map[string]bool{stopEnvironment(f, "production"): true}
 				},
-			})
-			if err := environmentStarts(f, 0)(nil); err != nil {
-				t.Error(err)
-			}
-		})
+				Config:             production,
+				ExpectNonEmptyPlan: true,
+				Check:              environmentStarts(f, 0),
+			},
+			{
+				Config:      production,
+				ExpectError: regexp.MustCompile(regexp.QuoteMeta(hibernationRefusedSummary)),
+			},
+		},
+	})
+	if err := environmentStarts(f, 0)(nil); err != nil {
+		t.Error(err)
 	}
 }

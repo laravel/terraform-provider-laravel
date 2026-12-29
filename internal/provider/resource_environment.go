@@ -130,12 +130,12 @@ func (r *EnvironmentResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"environment, which Laravel Cloud creates with the application, Terraform takes that environment over " +
 			"instead of creating another. Any other existing environment with this name must be imported: creating " +
 			"one fails. Laravel Cloud creates an environment first and sets its vanity domain and other settings in " +
-			"later requests. If it refuses any of them for an environment Terraform created, the apply fails and " +
-			"Terraform deletes the environment again, so nothing in that apply deploys it without them. For the " +
-			"default environment Terraform took over, the apply only warns, and the next apply sends what is " +
-			"missing. create_before_destroy, whether set on this resource or passed on from a resource that depends " +
-			"on it, cannot replace any environment but the default one: the replacement needs the same name, so its " +
-			"create fails, and Terraform keeps the environment it was replacing.",
+			"later requests. If it refuses any of them, the apply fails, so nothing in that apply deploys the " +
+			"environment without them. Terraform deletes the environment again if it created it, and keeps the " +
+			"default environment, which the next apply takes over again. create_before_destroy, whether set on this " +
+			"resource or passed on from a resource that depends on it, cannot replace any environment but the default " +
+			"one: the replacement needs the same name, so its create fails, and Terraform keeps the environment it " +
+			"was replacing.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed: true,
@@ -937,53 +937,47 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// to PATCH the environment so the remote state matches the plan.
 	// We pass origPlan so we only PATCH fields the user explicitly set
 	// (not fields that were unknown and got filled from the API).
-	// A configured vanity domain is applied through its own endpoint.
 	//
 	// The environment already exists at this point, so a failure here must NOT
-	// return early: that would skip resp.State.Set below and leave a live,
-	// billing environment that Terraform has no record of and cannot destroy.
-	// What Laravel Cloud refuses here and in the settings update below goes
-	// into refused for an environment this apply created, which is rolled back
-	// further down, and is a warning for one it took over, which the next
-	// apply retries. A stopped one is then left stopped rather than deployed
-	// without it.
+	// return early: that would leave a live, billing environment that Terraform
+	// has no record of and cannot destroy. What Laravel Cloud refuses here goes
+	// into refused, handled further down.
 	var refused diag.Diagnostics
-	vanityUnsent := false
-	if !configuredVanity.IsNull() && !configuredVanity.IsUnknown() {
+
+	// A configured vanity domain is applied through its own endpoint, and is
+	// sent even if the environment has it already: Laravel Cloud replaces a
+	// generated one when the application is renamed, but not one it was asked
+	// for. Two refusals of the one the environment has are fine. Laravel Cloud
+	// takes one only every 30 minutes, so that one was asked for already. And
+	// it takes none while vanity domains are off, which the configuration may
+	// ask for.
+	hasVanityDomain := configuredVanity.Equal(plan.VanityDomain)
+	vanityDomainsOff := isSet(origPlan.UsesVanityDomain) && !origPlan.UsesVanityDomain.ValueBool()
+	setVanityDomain := func() {
+		if !isSet(configuredVanity) {
+			return
+		}
 		updated, err := applyVanityDomain(ctx, r.client, env.ID, configuredVanity)
-		if err != nil {
-			vanityUnsent = true
-			if adopted {
-				resp.Diagnostics.AddWarning(
-					"Could not set the vanity domain after creating the environment",
-					"The environment was created, but setting its vanity domain failed: "+err.Error()+
-						". The configured value is kept in state; run 'terraform apply' again to retry.",
-				)
-			} else {
-				refused.AddError("Could not set the environment's vanity domain",
-					"Laravel Cloud refused the vanity domain: "+err.Error()+".")
-			}
+		setAlready := hasVanityDomain && (client.IsVanityDomainLimited(err) || vanityDomainsOff && client.IsVanityDomainsOff(err))
+		if err != nil && !setAlready {
+			refused.AddError("Could not set the environment's vanity domain",
+				"Laravel Cloud refused the vanity domain: "+err.Error()+".")
 		} else if updated != nil {
 			setVanityFromAPI(&plan, updated)
 		}
 		plan.VanityDomain = configuredVanity
 	}
-
-	// Whether the follow-up update failed, so none of the settings in it,
-	// the AWS role included, reached the environment; whether it landed but
-	// Laravel Cloud did not apply a setting in it; and whether it landed at
-	// all, attaching what it names.
-	settingsUnsent, settingsIgnored, patchLanded := false, false, false
-	// ignoredSetting reports a setting Laravel Cloud accepted without
-	// applying it.
-	ignoredSetting := func(attribute, summary, detail string) {
-		settingsIgnored = true
-		if adopted {
-			resp.Diagnostics.AddAttributeWarning(path.Root(attribute), summary, detail)
-		} else {
-			refused.AddAttributeError(path.Root(attribute), summary, detail)
-		}
+	// So it goes after the settings, which can turn vanity domains on, or
+	// before them if they turn them off. Whichever goes second is not sent if
+	// the first was refused: the next apply could not send the vanity domain
+	// again for 30 minutes, or at all once they are off.
+	if vanityDomainsOff {
+		setVanityDomain()
 	}
+
+	// Whether the follow-up update landed, attaching what it names, and
+	// whether it left a taken over environment without its sleep_timeout.
+	patchLanded, sleepTimeoutIgnored := false, false
 	patchReq := buildEnvironmentUpdateFromDiff(origPlan, env, adopted)
 	if wo, d := writeOnlyString(ctx, req.Config, "nightwatch_token_wo"); d.HasError() {
 		resp.Diagnostics.Append(d...)
@@ -1002,7 +996,7 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 		mapDetailsToState(env, &reported)
 		patchReq = withHTTPBasicAuth(patchReq, origPlan, reported, wo)
 	}
-	if patchReq != nil {
+	if patchReq != nil && !refused.HasError() {
 		patched, err := updateEnvironmentWhenReady(ctx, r.client, env.ID, *patchReq)
 		patchLanded = err == nil
 		if err == nil && patched != nil {
@@ -1020,77 +1014,46 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 			if patched.Attributes.UsesHibernation != nil {
 				plan.UsesHibernation = types.BoolPointerValue(patched.Attributes.UsesHibernation)
 			}
-			// The configured value stays in state for now; the next refresh
-			// records null, so the next plan shows it and the update fails.
 			if patchReq.PostDeployCommand != nil && !patched.Attributes.PostDeployCommand.Reported {
-				ignoredSetting("post_deploy_command", postDeployIgnoredSummary, postDeployIgnoredDetail)
+				refused.AddAttributeError(path.Root("post_deploy_command"), postDeployIgnoredSummary, postDeployIgnoredDetail)
 			}
-			// On an adopted environment this is a warning: an error would
-			// taint it and the next apply would replace it, to the same end.
-			// The next refresh drops sleep_timeout, so the plan shows it again
-			// and the update fails with the same message.
+			// On an adopted environment this is only a warning. The size that
+			// cannot hibernate is that of its app instance, and the
+			// laravel_cloud_instance that can change it depends on the
+			// environment, so after an error it would never run. The next
+			// refresh drops sleep_timeout, so the next plan sends it again.
 			if patchReq.SleepTimeout != nil && hibernationOff(patched) {
-				ignoredSetting("sleep_timeout", hibernationRefusedSummary, hibernationRefusedDetail)
+				if sleepTimeoutIgnored = adopted; adopted {
+					resp.Diagnostics.AddAttributeWarning(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
+				} else {
+					refused.AddAttributeError(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
+				}
 			}
-		}
-		// Taking over the environment fails when it did not get the password:
-		// a warning would let a laravel_cloud_deployment in this apply put it
-		// online without one, and the next apply would send the password
-		// without deploying again. Without state, nothing that depends on the
-		// environment runs, and the next apply takes it over again.
-		if err != nil && adopted && patchReq.HTTPBasicAuthPassword != nil {
-			resp.Diagnostics.AddError("Could not set up HTTP basic authentication",
-				fmt.Sprintf("Terraform was taking over the application's default environment %q, but updating its "+
-					"settings failed, so it does not have the configured password: %s. The environment was kept, and "+
-					"nothing that depends on it was applied. Run 'terraform apply' again to retry, or remove the "+
-					"password and uses_http_basic_auth to take it over as it is.", wantName, err))
-			return
-		}
-		// The same goes for the version of a build add-on: a deployment in this
-		// apply would build the environment with another one.
-		if err != nil && adopted && setsBuildAddonVersion(patchReq) {
-			resp.Diagnostics.AddError("Could not set the versions of the build add-ons",
-				fmt.Sprintf("Terraform was taking over the application's default environment %q, but updating its "+
-					"settings failed, so its build add-ons may not have the configured versions: %s. The environment was "+
-					"kept, and nothing that depends on it was applied. Run 'terraform apply' again to retry, or correct "+
-					"build_addon_versions first if a version was refused.", wantName, err))
-			return
 		}
 		if err != nil {
-			settingsUnsent = true
-			// PATCH failed (e.g. dev server returns HTML). On an adopted
-			// environment, keep the plan values in state so Terraform
-			// doesn't error. The next Read will detect drift if the remote
-			// values are different.
-			if adopted {
-				resp.Diagnostics.AddWarning(
-					"Could not apply all settings after creation",
-					"The environment was created, but updating settings failed: "+err.Error()+
-						". The planned values are kept in state. Run 'terraform apply' again to retry.",
-				)
-			} else {
-				refused.AddError("Could not apply the environment's settings",
-					"Laravel Cloud refused the settings sent after creating the environment: "+err.Error()+".")
-			}
-			// A refresh cannot notice every setting that was not applied:
-			// some are never read back, such as nightwatch_token and
-			// php_version, and a response may leave others out. The next
-			// plan would send none of those, and the next apply would start
-			// the environment without them. Mark the environment for Read to
-			// drop them instead. aws_role_arn is not where Laravel Cloud
-			// refuses it, so the role has its own mark: one this update did
-			// not carry, as on an adopted environment that already has it,
-			// must stay recorded.
-			resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, []byte("true"))...)
-			if patchReq.AwsRoleArn != nil {
-				resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, []byte("true"))...)
-			}
+			refused.AddError("Could not apply the environment's settings",
+				"Laravel Cloud refused the environment's settings: "+err.Error()+".")
 		}
 		// Whether PATCH succeeded or failed, we keep the plan values in
 		// state. The API may not echo back the values we sent (e.g.
 		// php_version returns "" even when we sent "8.4:1"), so using
 		// mapEnvironmentToState here would overwrite user values and
 		// cause "inconsistent result after apply".
+	}
+	if patchReq != nil && !patchLanded {
+		// This matters if a new environment cannot be deleted again and stays
+		// in state. A refresh cannot notice every setting that was not
+		// applied: some are never read back, such as nightwatch_token and
+		// php_version, and a response may leave others out. Mark the
+		// environment for Read to drop them, so the next plan sends them.
+		// aws_role_arn has its own mark, for an update that carries it.
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentSettingsKey, []byte("true"))...)
+		if patchReq.AwsRoleArn != nil {
+			resp.Diagnostics.Append(resp.Private.SetKey(ctx, unsentAwsRoleKey, []byte("true"))...)
+		}
+	}
+	if !vanityDomainsOff && !refused.HasError() {
+		setVanityDomain()
 	}
 
 	// An unset php_version stays null rather than recording the platform's
@@ -1102,15 +1065,22 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// Still unknown when no follow-up update was needed or it failed.
 	setUnknownStringPtrFromAPI(&plan.DeployHookURL, env.Attributes.DeployHookURL)
 
-	// Laravel Cloud did not take all of a new environment's configuration. A
-	// warning, as for an adopted environment, would let whatever depends on
-	// the environment in this apply, such as a laravel_cloud_deployment,
-	// deploy it without that configuration. So the create is rolled back:
-	// the environment is deleted again, the apply fails, and the next apply
-	// creates it again. An adopted environment existed before this apply and
-	// is never deleted, so refused is always empty for one.
+	// Laravel Cloud did not take all of the configuration. A warning would let
+	// whatever depends on the environment in this apply, such as a
+	// laravel_cloud_deployment, deploy it without that configuration, and the
+	// next apply would send the rest without deploying again. So the apply
+	// fails. A new environment is deleted again, and the next apply creates it
+	// again. An adopted one existed before this apply and is kept, but not in
+	// state, so the next apply takes it over again.
 	if refused.HasError() {
 		resp.Diagnostics.Append(refused...)
+		if adopted {
+			resp.Diagnostics.AddError("Default environment not taken over",
+				fmt.Sprintf("Terraform was taking over the application's default environment %q, but Laravel Cloud did "+
+					"not take all of its configuration, as the other errors say. The environment was kept, and nothing "+
+					"that depends on it was applied. Fix the cause, then run 'terraform apply' to take it over again.", wantName))
+			return
+		}
 		r.rollBackCreate(ctx, plan, patchLanded, resp)
 		return
 	}
@@ -1123,14 +1093,14 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	// whether the environment really is running, so the next plan offers the
 	// change again, and Update retries it or fails with the API's reason.
 	var runningDiags diag.Diagnostics
-	if (settingsUnsent || settingsIgnored || vanityUnsent) && isSet(plan.Running) && plan.Running.ValueBool() &&
+	if sleepTimeoutIgnored && isSet(plan.Running) && plan.Running.ValueBool() &&
 		!environmentRunning(plan.Status.ValueString()) {
-		// Starting deploys the environment, so it would run without what is
-		// missing until a later deployment: a deployment keeps the AWS role it
-		// starts with, for one. Update sends what is missing before it starts
-		// the environment, and fails without starting it if that is refused.
+		// Update sends sleep_timeout before it starts the environment, and
+		// fails without starting it if that is ignored again.
 		resp.Diagnostics.AddAttributeWarning(path.Root("running"), "Environment not started",
-			notStartedDetail(settingsUnsent, settingsIgnored, vanityUnsent))
+			"The environment was not started, because Laravel Cloud did not apply sleep_timeout. The configured value "+
+				"is kept in state, so the next plan shows the change again, and 'terraform apply' starts the "+
+				"environment once sleep_timeout is in place.")
 	} else if !applyRunning(ctx, r.client, env.ID, &plan, environmentRunning(plan.Status.ValueString()), &runningDiags) {
 		resp.Diagnostics.AddAttributeWarning(path.Root("running"), "Could not start or stop the environment after creating it",
 			runningDiags.Errors()[0].Detail()+" The configured value is kept in state, so the next plan shows the "+
@@ -1139,25 +1109,6 @@ func (r *EnvironmentResource) Create(ctx context.Context, req resource.CreateReq
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-}
-
-// notStartedDetail says why Create left a stopped environment stopped, and
-// that the next apply starts it only once nothing configured is missing.
-func notStartedDetail(settingsUnsent, settingsIgnored, vanityUnsent bool) string {
-	var reasons []string
-	if settingsUnsent {
-		reasons = append(reasons, "its settings could not be applied")
-	}
-	if settingsIgnored {
-		reasons = append(reasons, "Laravel Cloud did not apply some of its settings")
-	}
-	if vanityUnsent {
-		reasons = append(reasons, "its vanity domain could not be set")
-	}
-	return "The environment was not started, because " + strings.Join(reasons, " and ") + ". Starting it " +
-		"deploys it, and it would run without that configuration. The configured value is kept in state, so the " +
-		"next plan shows the change again, and 'terraform apply' starts the environment once the configuration is " +
-		"in place."
 }
 
 // rollBackCreate deletes again an environment Create made but whose
@@ -1203,9 +1154,8 @@ func (r *EnvironmentResource) rollBackCreate(ctx context.Context, plan Environme
 	case isDefault:
 		keep("Default environment kept", refused+". Meanwhile it became its application's default environment, "+
 			"which Laravel Cloud cannot delete, so nothing was changed. It is kept in state, marked tainted, so "+
-			"nothing in this apply deploys it. The next apply does not replace it: it takes it over, as it does "+
-			"any existing environment with the same name, and anything Laravel Cloud still refuses is then only "+
-			"a warning.")
+			"nothing in this apply deploys it. Fix the cause, then run 'terraform apply': it does not replace the "+
+			"environment, but takes it over.")
 		return
 	default:
 		var warnings diag.Diagnostics
@@ -1342,7 +1292,8 @@ func writeOnlyString(ctx context.Context, config tfsdk.Config, attribute string)
 // whose settings failed to reach the API on create, and unsentAwsRoleKey one
 // whose aws_role_arn did. An update that succeeds clears both. The first keeps
 // the name it had when it covered only the write-only settings, so a mark
-// recorded then still counts.
+// recorded then still counts. Older versions also marked a default environment
+// they took over when its settings were refused, which now fails instead.
 const (
 	unsentSettingsKey = "unsent_write_only"
 	unsentAwsRoleKey  = "unsent_aws_role"
