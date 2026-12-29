@@ -24,6 +24,7 @@ func TestEnvironmentUpdateRecordedPlan(t *testing.T) {
 		attribute                    string
 		want                         any
 		hidden                       bool // left out of the API's responses
+		noRefresh                    bool
 	}{
 		{name: "password", attribute: "http_basic_auth_password", want: "former-pass", fails: cannotStop,
 			former:  "uses_http_basic_auth = true\nhttp_basic_auth_password = \"former-pass\"",
@@ -57,6 +58,9 @@ func TestEnvironmentUpdateRecordedPlan(t *testing.T) {
 			changed: `websocket_application_id = "wsapp-1"`},
 		{name: "filesystem_keys", attribute: "filesystem_keys", want: []any{}, fails: cannotStop,
 			changed: `filesystem_keys = [{ key_id = "key-1", disk = "s3", is_default_disk = true }]`},
+		// Taken even while hibernation is off, unlike with a sleep_timeout.
+		{name: "hibernation_wake_up_interval", attribute: "hibernation_wake_up_interval", want: float64(30), fails: cannotStop, noRefresh: true,
+			former: "hibernation_wake_up_interval = 30", changed: "hibernation_wake_up_interval = 60"},
 		// A refresh keeps what state has for a setting that is left out.
 		{name: "uses_vanity_domain", attribute: "uses_vanity_domain", want: false, fails: cannotStop, hidden: true,
 			former: "uses_vanity_domain = false", changed: "uses_vanity_domain = true"},
@@ -73,6 +77,7 @@ func TestEnvironmentUpdateRecordedPlan(t *testing.T) {
 			former := environmentSettingsConfig(baseURL, tc.former)
 			testCase := resource.TestCase{
 				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: tc.noRefresh}},
 				Steps: []resource.TestStep{
 					{Config: former},
 					{
@@ -80,6 +85,9 @@ func TestEnvironmentUpdateRecordedPlan(t *testing.T) {
 							// An AWS role needs a dedicated cluster.
 							if err := onProduction(f, func(env *client.EnvironmentData) {
 								env.Attributes.ClusterID = ptr("cluster-1")
+								if tc.attribute == "hibernation_wake_up_interval" {
+									env.Attributes.UsesHibernation = ptr(false)
+								}
 							}); err != nil {
 								t.Error(err)
 							}

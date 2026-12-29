@@ -1380,8 +1380,8 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 
 	// The vanity domain has its own PUT route and is not part of the
 	// environment update body.
-	// On update the resource is already in state, so Terraform keeps the prior
-	// state when this errors and nothing is orphaned -- a failure here is fatal.
+	// On update the resource is already in state, so nothing is orphaned when
+	// this errors -- a failure here is fatal.
 	setVanityDomain := func() bool {
 		if plan.VanityDomain.Equal(state.VanityDomain) {
 			return true
@@ -1393,6 +1393,10 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 		}
 		if updated != nil {
 			setVanityFromAPI(&plan, updated)
+			// Laravel Cloud takes one only once every 30 minutes, so record it
+			// now: if a later step fails, it must not be sent again.
+			state.VanityDomain, state.VanityHostname = plan.VanityDomain, plan.VanityHostname
+			resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 		}
 		return true
 	}
@@ -1468,20 +1472,18 @@ func (r *EnvironmentResource) Update(ctx context.Context, req resource.UpdateReq
 	// refresh would not read all of it back: some settings are never reported,
 	// others may be left out of the response, and the AWS role and attachments
 	// are read only once state has them. State would keep the former value, and
-	// configuring that one again would plan nothing. What did not land keeps
-	// its prior value, so the next plan offers it again.
+	// configuring that one again would plan nothing. What did not take effect
+	// is recorded as it is, so the next plan offers it again.
 	landed := plan
 	landed.Running, landed.Status = state.Running, state.Status
-	if turnsVanityDomainsOn {
-		landed.VanityDomain, landed.VanityHostname = state.VanityDomain, state.VanityHostname
-	}
+	landed.VanityDomain, landed.VanityHostname = state.VanityDomain, state.VanityHostname
 	if hibernationOff(updated) {
-		landed.SleepTimeout, landed.HibernationWakeUpInterval = state.SleepTimeout, state.HibernationWakeUpInterval
+		landed.SleepTimeout = types.Int64Null()
 	}
-	if !updated.Attributes.PostDeployCommand.Reported {
-		landed.PostDeployCommand = state.PostDeployCommand
-	}
-	resp.Diagnostics.Append(resp.State.Set(ctx, &landed)...)
+	landed.HibernationWakeUpInterval = wakeUpIntervalFromAPI(updated.Attributes.HibernationWakeUpInterval, plan.HibernationWakeUpInterval)
+	landed.PostDeployCommand = types.StringPointerValue(updated.Attributes.PostDeployCommand.Value)
+	state = landed
+	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	if updateReq.SleepTimeout != nil && hibernationOff(updated) {
 		resp.Diagnostics.AddAttributeError(path.Root("sleep_timeout"), hibernationRefusedSummary, hibernationRefusedDetail)
 		return

@@ -344,6 +344,32 @@ func TestEnvironmentUsesFlagsVanityRefusedLastPlan(t *testing.T) {
 	}
 }
 
+// TestEnvironmentVanityDomainRecordedPlan: a vanity domain that was set is
+// recorded even if the apply fails after it. Laravel Cloud takes one only once
+// every 30 minutes, so a plan without a refresh must not send it again.
+func TestEnvironmentVanityDomainRecordedPlan(t *testing.T) {
+	for _, tc := range []struct{ name, former, changed, fails string }{
+		{"with vanity domains turned on", "uses_vanity_domain = false", "uses_vanity_domain = true\nrunning = false", "Error starting or stopping"},
+		{"alone", "", "running = false", "Error starting or stopping"},
+		{"before refused settings", "", "uses_http_basic_auth = true\nhttp_basic_auth_password = \"secret-pass\"", "Error updating environment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, baseURL := newFakeCloud(t)
+			f.limitVanityDomains, f.noBasicAuth = true, true
+			changed := resource.TestStep{
+				Config:           environmentSettingsConfig(baseURL, tc.changed+"\nvanity_domain = \"flags-prod\""),
+				ConfigPlanChecks: updatesEnvironment(),
+				ExpectError:      regexp.MustCompile(tc.fails),
+			}
+			resource.Test(t, resource.TestCase{
+				ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+				AdditionalCLIOptions:     &resource.AdditionalCLIOptions{Plan: resource.PlanOptions{NoRefresh: true}},
+				Steps:                    []resource.TestStep{{Config: environmentSettingsConfig(baseURL, tc.former)}, changed, changed},
+			})
+		})
+	}
+}
+
 // TestEnvironmentUsesFlagsMatchingNotSentPlan: a new environment has both
 // flags on already, so configuring one on sends nothing for it, and only the
 // one configured off is sent. An update that changes nothing could still be
