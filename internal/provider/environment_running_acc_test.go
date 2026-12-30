@@ -145,9 +145,18 @@ func TestAccEnvironment_running(t *testing.T) {
 						return err
 					}
 					for _, c := range commands {
-						if c.Attributes.Command == "php artisan about" && c.Attributes.Status == "command.success" {
-							return nil
+						if c.Attributes.Command != "php artisan about" || c.Attributes.Status != "command.success" || c.Attributes.Output == nil {
+							continue
 						}
+						// What the action reads leaves the output out.
+						result, err := testAccClient().GetCommandResult(context.Background(), c.ID)
+						if err != nil {
+							return err
+						}
+						if a := result.Attributes; a.Output != nil || a.Status != "command.success" || a.ExitCode == nil {
+							return fmt.Errorf("result of command %s: status %q, exit code %v, has output: %v", c.ID, a.Status, a.ExitCode, a.Output != nil)
+						}
+						return nil
 					}
 					return fmt.Errorf("no finished command of the action among the %d of environment %s", len(commands), envID)
 				},

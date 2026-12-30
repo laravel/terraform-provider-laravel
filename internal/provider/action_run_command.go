@@ -46,7 +46,8 @@ func (a *RunCommandAction) Schema(_ context.Context, _ action.SchemaRequest, res
 			"than the 30 minutes Laravel Cloud allows, the apply fails, but what triggered the action was already " +
 			"applied, so the next apply does not trigger it again: run it with terraform apply -invoke. The output is " +
 			"not shown, because it can contain secrets; read it with cloud command:get in the Laravel Cloud CLI. The " +
-			"environment must be deployed and running. Laravel Cloud refuses a command while a deployment is in " +
+			"environment must be deployed and running, and the API token must be able to view it as well as to run " +
+			"commands on it. Laravel Cloud refuses a command while a deployment is in " +
 			"progress, so do not run one right after laravel_cloud_deploy: for a command that belongs to every " +
 			"deployment, such as a migration, set the environment's deploy_command.",
 		Attributes: map[string]schema.Attribute{
@@ -82,7 +83,17 @@ func (a *RunCommandAction) Invoke(ctx context.Context, req action.InvokeRequest,
 		return
 	}
 
-	started, err := a.client.CreateCommand(ctx, config.EnvironmentID.ValueString(), client.CreateCommandRequest{
+	// Following the command needs permission to view the environment, which is
+	// separate from the one to run it. Find out before the command runs.
+	environmentID := config.EnvironmentID.ValueString()
+	if _, err := a.client.GetEnvironment(ctx, environmentID); err != nil {
+		resp.Diagnostics.AddError("Error reading environment",
+			fmt.Sprintf("The command was not run, because following it needs access to environment %s, which could not be "+
+				"read: %s", environmentID, err))
+		return
+	}
+
+	started, err := a.client.CreateCommand(ctx, environmentID, client.CreateCommandRequest{
 		Command: config.Command.ValueString(),
 	})
 	if err != nil {
@@ -134,7 +145,7 @@ func waitForCommand(ctx context.Context, c *client.Client, id string) (*client.C
 	var command *client.CommandData
 	err := client.RetryOnConflict(ctx, commandPollAttempts, commandPollInterval, func() error {
 		var err error
-		if command, err = c.GetCommand(ctx, id); err != nil {
+		if command, err = c.GetCommandResult(ctx, id); err != nil {
 			return err
 		}
 		if s := command.Attributes.Status; s != commandRan && s != commandNotRun {

@@ -18,15 +18,20 @@ import (
 func TestRunCommandAction(t *testing.T) {
 	const output = "printed by the command"
 	for name, tc := range map[string]struct {
-		result  map[string]any // what the finished command reports
-		refuse  string
-		timeout time.Duration
+		cannotView bool           // the token can't view the environment
+		result     map[string]any // what the finished command reports
+		refuse     string
+		timeout    time.Duration
 		// wantError holds what the error must say; empty means no error.
 		wantError    []string
 		wantProgress []string
 	}{
 		"succeeds": {
 			result:       map[string]any{"status": "command.success", "exit_code": 0, "output": output},
+			wantProgress: []string{"Running command command-1", "Command command-1 succeeded"},
+		},
+		"prints more than a response can hold": {
+			result:       map[string]any{"status": "command.success", "exit_code": 0, "output": strings.Repeat(output, 60_000)},
 			wantProgress: []string{"Running command command-1", "Command command-1 succeeded"},
 		},
 		"fails": {
@@ -38,6 +43,11 @@ func TestRunCommandAction(t *testing.T) {
 			result:       map[string]any{"status": "command.failure", "failure_reason": "Command took longer than 30 minutes", "output": output},
 			wantError:    []string{"Command failed", "command-1 failed: Command took longer than 30 minutes."},
 			wantProgress: []string{"Running command command-1"},
+		},
+		"cannot be followed": {
+			cannotView: true,
+			result:     map[string]any{"status": "command.success", "exit_code": 0},
+			wantError:  []string{"Error reading environment", "The command was not run", "needs access to environment env-1"},
 		},
 		"refused": {
 			refuse:    "The environment has no active deployment.",
@@ -52,6 +62,9 @@ func TestRunCommandAction(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, baseURL := newFakeCloud(t)
 			f.commandResult, f.refuseCommand = tc.result, tc.refuse
+			if !tc.cannotView {
+				f.envs["env-1"] = &client.EnvironmentData{ID: "env-1"}
+			}
 
 			ctx := context.Background()
 			if tc.timeout > 0 {
@@ -88,6 +101,9 @@ func TestRunCommandAction(t *testing.T) {
 			}
 			if got, want := strings.Join(progress, "\n"), strings.Join(tc.wantProgress, "\n"); got != want {
 				t.Errorf("progress:\n%s\nwant:\n%s", got, want)
+			}
+			if ran := len(f.objects["command"]) > 0; ran != (len(tc.wantProgress) > 0) {
+				t.Errorf("ran the command = %v", ran)
 			}
 			if strings.Contains(said.String()+strings.Join(progress, "\n"), output) {
 				t.Errorf("the command's output is shown:\n%s", said.String())

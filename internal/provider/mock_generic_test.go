@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -240,7 +241,13 @@ func (f *fakeCloud) genGet(s crudSpec) http.HandlerFunc {
 		if s.beforeGet != nil {
 			s.beforeGet(f, id)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": f.dataWithParent(s, id, s.withoutCreateOnly(attrs))})
+		attrs = s.withoutCreateOnly(attrs)
+		// A request can name the attributes it wants, by the plural type.
+		if fields := r.URL.Query().Get("fields[" + s.typeName + "s]"); fields != "" {
+			attrs = maps.Clone(attrs)
+			maps.DeleteFunc(attrs, func(name string, _ any) bool { return !slices.Contains(strings.Split(fields, ","), name) })
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": f.dataWithParent(s, id, attrs)})
 	}
 }
 
