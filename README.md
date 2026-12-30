@@ -143,6 +143,7 @@ Actions need Terraform 1.14 or later.
 | Action | Description |
 |---|---|
 | `laravel_cloud_deploy` | Deploy an environment |
+| `laravel_cloud_run_command` | Run a command on an environment |
 
 ## Data sources
 

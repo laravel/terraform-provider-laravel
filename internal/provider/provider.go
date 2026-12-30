@@ -248,6 +248,7 @@ func (p *LaravelCloudProvider) Resources(_ context.Context) []func() resource.Re
 func (p *LaravelCloudProvider) Actions(_ context.Context) []func() action.Action {
 	return []func() action.Action{
 		NewDeployAction,
+		NewRunCommandAction,
 	}
 }
 

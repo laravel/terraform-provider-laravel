@@ -377,6 +377,15 @@ func (f *fakeCloud) registerGenericResources(mux *http.ServeMux) {
 				a["status"] = "pending"
 				return a
 			},
+			beforeCreate: func(f *fakeCloud, _ string) string { return f.refuseCommand },
+			beforeGet: func(f *fakeCloud, id string) {
+				a := f.objects["command"][id]
+				if a["status"] == "pending" && f.commandResult != nil {
+					a["status"] = "command.running"
+				} else if a["status"] == "command.running" {
+					maps.Copy(a, f.commandResult)
+				}
+			},
 		},
 		// -------- deeply nested --------
 		{
