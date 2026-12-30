@@ -18,9 +18,10 @@ import (
 
 const defaultBaseURL = "https://cloud.laravel.com/api"
 
-// maxResponseSize limits response body reads to 1MB to prevent unbounded memory allocation
-// from unexpected large responses (e.g. HTML error pages).
-const maxResponseSize = 1 << 20
+// maxResponseSize limits response body reads to prevent unbounded memory allocation
+// from unexpected large responses (e.g. HTML error pages). The largest expected
+// one is a command with 1 MB of output, which JSON can make six times larger.
+const maxResponseSize = 8 << 20
 
 // defaultUserAgent names the client in Laravel Cloud's request logs when the
 // caller does not give a more specific one with WithUserAgent.

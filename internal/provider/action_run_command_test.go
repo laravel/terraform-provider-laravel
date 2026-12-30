@@ -31,7 +31,7 @@ func TestRunCommandAction(t *testing.T) {
 			wantProgress: []string{"Running command command-1", "Command command-1 succeeded"},
 		},
 		"prints more than a response can hold": {
-			result:       map[string]any{"status": "command.success", "exit_code": 0, "output": strings.Repeat(output, 60_000)},
+			result:       map[string]any{"status": "command.success", "exit_code": 0, "output": strings.Repeat(output, 500_000)},
 			wantProgress: []string{"Running command command-1", "Command command-1 succeeded"},
 		},
 		"fails": {
