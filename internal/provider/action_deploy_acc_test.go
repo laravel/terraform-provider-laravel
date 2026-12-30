@@ -57,11 +57,12 @@ resource "laravel_cloud_application" "test" {
 }
 
 # Not "production": the API refuses to delete an application's production
-# environment.
+# environment. A push to the branch must not add a deployment to the count.
 resource "laravel_cloud_environment" "test" {
-  application_id = laravel_cloud_application.test.id
-  name           = "staging"
-  branch         = %[3]q
+  application_id      = laravel_cloud_application.test.id
+  name                = "staging"
+  branch              = %[3]q
+  uses_push_to_deploy = false
 }
 
 resource "laravel_cloud_environment_variables" "test" {
