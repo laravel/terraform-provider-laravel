@@ -3,6 +3,7 @@ package provider
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -262,6 +263,47 @@ resource "laravel_cloud_command" "command" {
 			statecheck.ExpectKnownValue(addr, tfjsonpath.New("status"), knownvalue.StringExact("pending")),
 		},
 	)
+}
+
+// TestCommandLargeOutputPlan: the API returns up to 1 MB of output, which JSON
+// can turn into a much larger response. It must not stop the resource from
+// being refreshed.
+func TestCommandLargeOutputPlan(t *testing.T) {
+	f, baseURL := newFakeCloud(t)
+	addr := "laravel_cloud_command.command"
+	config := providerCfg(baseURL) + appEnvStack + `
+resource "laravel_cloud_command" "command" {
+  environment_id = laravel_cloud_environment.env.id
+  command        = "php artisan app:report"
+}
+`
+	// JSON writes each escape character as 6 bytes.
+	output := strings.Repeat("\x1b", 1_000_000)
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{Config: config, Check: resource.TestCheckNoResourceAttr(addr, "output")},
+			{
+				PreConfig: func() {
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					f.commandResult = map[string]any{"status": "command.success", "exit_code": 0, "output": output}
+				},
+				RefreshState: true,
+			},
+			{
+				Config:           config,
+				ConfigPlanChecks: planNothing(),
+				Check: resource.TestCheckResourceAttrWith(addr, "output", func(got string) error {
+					if got != output {
+						return fmt.Errorf("output has %d bytes, want the %d of the command", len(got), len(output))
+					}
+					return nil
+				}),
+			},
+		},
+	})
 }
 
 func TestEnvironmentVariablesPlan(t *testing.T) {
