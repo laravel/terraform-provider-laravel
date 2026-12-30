@@ -193,6 +193,12 @@ type fakeCloud struct {
 	refuseDeployments int
 	deployRequests    []client.EnvironmentData
 
+	// commandResult is what every command reports from its second read on.
+	// Without one, commands stay pending. refuseCommand is the message the API
+	// refuses commands with.
+	commandResult map[string]any
+	refuseCommand string
+
 	// throttleReads and throttleWrites make that many of the next GETs, and
 	// of the next writes, answer 429 as Laravel Cloud's rate limiter does.
 	throttleReads, throttleWrites int
@@ -317,6 +323,9 @@ func newFakeCloud(t *testing.T) (*fakeCloud, string) {
 	queuedInterval := queuedDeploymentPollInterval
 	queuedDeploymentPollInterval = time.Millisecond
 	t.Cleanup(func() { queuedDeploymentPollInterval = queuedInterval })
+	commandInterval := commandPollInterval
+	commandPollInterval = time.Millisecond
+	t.Cleanup(func() { commandPollInterval = commandInterval })
 	wsInterval := websocketBusyInterval
 	websocketBusyInterval = time.Millisecond
 	t.Cleanup(func() { websocketBusyInterval = wsInterval })

@@ -76,6 +76,7 @@ func TestAccEnvironment_running(t *testing.T) {
 
 	resource.ParallelTest(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
+		TerraformVersionChecks:   requireActions,
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
 		Steps: []resource.TestStep{
 			{
@@ -134,6 +135,28 @@ func TestAccEnvironment_running(t *testing.T) {
 					resource.TestMatchResourceAttr(command, "output", regexp.MustCompile(`Laravel Framework`)),
 				),
 			},
+			// The action waits for its command, and fails when the command does.
+			{
+				Config: testAccEnvironmentRunningConfig(name, "running = true") + testAccCommandConfig +
+					testAccRunCommandActionConfig("php artisan about"),
+				Check: func(*terraform.State) error {
+					commands, err := testAccClient().ListCommands(context.Background(), envID)
+					if err != nil {
+						return err
+					}
+					for _, c := range commands {
+						if c.Attributes.Command == "php artisan about" && c.Attributes.Status == "command.success" {
+							return nil
+						}
+					}
+					return fmt.Errorf("no finished command of the action among the %d of environment %s", len(commands), envID)
+				},
+			},
+			{
+				Config: testAccEnvironmentRunningConfig(name, "running = true") + testAccCommandConfig +
+					testAccRunCommandActionConfig("exit 3"),
+				ExpectError: regexp.MustCompile(`Command failed`),
+			},
 		},
 	})
 }
@@ -168,4 +191,28 @@ resource "laravel_cloud_deployment" "test" {
   environment_id = laravel_cloud_environment.test.id
 }
 `, name, testAccRepository(), testAccBranch(), running)
+}
+
+// testAccRunCommandActionConfig runs a command through the action, again
+// whenever the command changes.
+func testAccRunCommandActionConfig(command string) string {
+	return fmt.Sprintf(`
+resource "terraform_data" "run" {
+  input = %[1]q
+
+  lifecycle {
+    action_trigger {
+      events  = [after_create, after_update]
+      actions = [action.laravel_cloud_run_command.test]
+    }
+  }
+}
+
+action "laravel_cloud_run_command" "test" {
+  config {
+    environment_id = laravel_cloud_environment.test.id
+    command        = %[1]q
+  }
+}
+`, command)
 }
